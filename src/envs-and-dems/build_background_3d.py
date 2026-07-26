@@ -60,11 +60,11 @@ JAWARA_FILE = "/work/bd0620/b309199/mapy/data/jawara/jawara_sam_180616.nc"
 GRID_FILE = "/work/bd0620/b309199/mapy/data/pmap-topos/sam_4000m_1100x900_fullorog_z128.nc"
 OUTDIR = "/work/bd0620/b309199/data/nests/sam_180616_era5_input_z128_beta_moist"
 
-# 2018-06-16 case, first day only: input_0..input_24 = 00:00..24:00 UTC, i.e. 25 files for a
-# 24 h run (model_time 0 = 06-16T00:00, time_dependent_bc.nstep = 24). ERA5 + JAWARA both
-# reach 06-18T00:00, so day 2 can be appended later as input_25..input_48 without a refetch.
+# 2018-06-16 case, both days: input_0..input_48 = 06-16T00:00..06-18T00:00 UTC, hourly, for a
+# 48 h run (model_time 0 = 06-16T00:00, time_dependent_bc.nstep = 48). ERA5 + JAWARA both
+# reach 06-18T00:00 exactly (day 1 built 2026-07-23, day 2 appended 2026-07-25).
 T0_UTC = "2018-06-16T00:00"
-N_FILES = 25
+N_FILES = 49
 DT_BC_S = 3600.0
 
 # ERA5 -> JAWARA transition (m): 5th-order smooth ramp, ERA5-pure below, JAWARA-pure above.

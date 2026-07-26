@@ -122,7 +122,7 @@ MIN_VALID_FRAC = 0.8            # obs: minimum fraction of RAW-measured samples 
                                 # window at the peak level; with the raw-valid peak/trough-cell
                                 # requirement this replaces the old blunt gap rule
 MERGE_DUPLICATES = True         # sweep mode disables this to get raw per-seed events
-SWEEP_THRESHOLDS_K = np.arange(45.0, 9.5, -1.0)   # elbow sweep: 45 K down to 10 K in 1-K steps
+SWEEP_THRESHOLDS_K = np.arange(45.0, 4.5, -1.0)   # elbow sweep: 45 K down to 5 K in 1-K steps
 SWEEP_FIT_HIGH_K = 28.0         # piecewise exponential fits: steep tail >= this ...
 SWEEP_FIT_LOW_K = 25.0          # ... and the flatter mixed regime <= this
 SWEEP_FIT_EXT_K = 8.0           # extend each fit line this far into the other regime (the fits
@@ -852,7 +852,10 @@ def main_obs_sweep():
         amps, vorts = [], []
         for night in nights_by_mode[m]:
             merged = merge_duplicate_events([dict(e) for e in night["events"]])
-            amps.extend(e["amp_k"] for e in merged)
+            # NOISE-CORRECTED amplitude: with amp_corr = amp - RAISE*sigma the sweep criterion
+            # amp >= thr + RAISE*sigma becomes amp_corr >= thr, so this histogram is the EXACT
+            # derivative of panels a/b on the same axis (no floor-shaped fake maxima)
+            amps.extend(e["amp_k"] - NOISE_AMP_RAISE * e["noise_k"] for e in merged)
             vorts.extend(e["fast"] and e["confined"] for e in merged)
         dists[m] = (np.array(amps), np.array(vorts, dtype=bool))
 
@@ -907,7 +910,8 @@ def main_obs_sweep():
             ax.axvline(MODE_DEFAULT_AMP_K[m], ls=":" if m == "bwf" else "--",
                        color=colors[m], lw=1.2, alpha=0.9)
         ax.grid(True, which="both" if ax is ax_b else "major", alpha=0.25)
-        ax.set_xlabel(r"$\Delta T_{pt}$" + (" / K" if letter == "c" else " threshold / K"))
+        ax.set_xlabel(rf"$\Delta T_{{pt}} - {NOISE_AMP_RAISE:.0f}\,\sigma_T$ / K"
+                      if letter == "c" else r"$\Delta T_{pt}$ threshold / K")
         ax.grid(True, alpha=0.25)
         _add_panel_label(ax, letter)
 
