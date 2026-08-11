@@ -62,7 +62,6 @@ from scipy.ndimage import (maximum_filter, maximum_filter1d, minimum_filter, min
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import matplotlib.ticker as mticker
 
 import lidar_obs_model_compare as base
 
@@ -129,6 +128,10 @@ SWEEP_FIT_EXT_K = 8.0           # extend each fit line this far into the other r
                                 # coincide with the data inside their own range; the extension
                                 # makes the slope break visible)
 MAX_VERT_FWHM_KM = 4.0          # confinement: tube-core anomaly FWHM must stay below this [km]
+MIN_VERT_FWHM_KM = 1.5          # ... and above this: narrow noise spikes (the ~1-km peak of the
+                                # candidate FWHM distribution = the 900-m smoothing scale) are
+                                # excluded PHYSICALLY, replacing the altitude-dependent error
+                                # gate in the vortex classification (user 2026-07-26)
 SUPPRESS_Z_KM = 4.0             # non-max suppression half-height around an accepted seed
 SEARCH_ZBAND_M = (52000.0, 68000.0)   # detection band; loaded with margin so the 900-m smoothing is clean
 
@@ -159,9 +162,10 @@ OBS_BACKGROUND_CUTOFF_M = 15000.0       # vertical low-pass cutoff for the T' an
                                         # compare/dyn_overview curtains keep their own 20 km)
 # fixed top-row x-ranges, IDENTICAL across all figure variants (cubes / single night / archive)
 # so the histograms compare directly.
-STATS_AMP_XLIM_K = (26.0, 80.0)         # panels a AND e share this amplitude x-range (user)
-STATS_YMAX_ARCHIVE = 400.0              # fixed top-row y ceiling for the ARCHIVE figures so the
-                                        # three mode variants compare directly (max panel = 393)
+STATS_AMP_XLIM_K = (20.0, 80.0)         # panels a AND e share this amplitude x-range (lower
+                                        # bound widened for the noise-corrected amp - 2 sigma)
+STATS_YMAX_ARCHIVE = 0.3                # fixed top-row y ceiling (FRACTION of events) for the
+                                        # ARCHIVE figures (max measured bin fraction = 0.28)
 STATS_FWHM_XLIM_KM = (0.0, 6.0)         # panel c
 STATS_Z_XLIM_KM = (30.0, 75.0)          # altitude-marginal bin range (panel f)
 MARGINAL_WIDTH_FRAC = 0.3               # panel-f altitude marginal occupies this fraction of width          # panel d (= the obs column; cube events sit at 52-68)
@@ -350,10 +354,11 @@ def detect_events(field, anom, times, z, err=None, valid=None):
                 continue
             if valid[it0:it1, pk_cell[1]].mean() < MIN_VALID_FRAC:
                 continue
+        if amp < AMP_THRESHOLD_K:      # UNIFORM candidate threshold -- same for all altitudes/
+            continue                   # errors (user 2026-07-26); the error enters only below
         noise = float(0.5 * (err[pk_cell] + err[tr_cell])) if err is not None else 0.0
         thr_eff = AMP_THRESHOLD_K + NOISE_AMP_RAISE * noise
-        if amp < thr_eff:
-            continue
+        significant = amp >= thr_eff   # noise check decides VORTEX status, not candidacy
 
         # the trough may sit on another level (dt_box), but a sub-floor box time (a simultaneous
         # vertical +/- dipole, dt ~ 0) is no overpass evidence and must not override a valid
@@ -364,7 +369,8 @@ def detect_events(field, anom, times, z, err=None, valid=None):
         fwhm_m, z_core, core_val, truncated = vertical_fwhm(an[it_core, :], z, iz_start, sign=1.0)
         fast = bool(dt_valid) and dt_pt_min <= DT_PT_RANGE_MIN[1]
         warm = core_val > 0.0
-        confined = warm and np.isfinite(fwhm_m) and fwhm_m / 1000.0 <= MAX_VERT_FWHM_KM \
+        confined = warm and np.isfinite(fwhm_m) \
+            and MIN_VERT_FWHM_KM <= fwhm_m / 1000.0 <= MAX_VERT_FWHM_KM \
             and not truncated
         events.append({
             "t_core_s": float(times[it_core]),
@@ -381,8 +387,10 @@ def detect_events(field, anom, times, z, err=None, valid=None):
             "fast": fast,
             "warm": warm,
             "confined": confined,
+            "significant": significant,
+            "amp_corr_k": amp - NOISE_AMP_RAISE * noise,
             "edge_truncated": truncated,
-            "vortex": fast and confined,
+            "vortex": fast and confined and significant,
         })
     return merge_duplicate_events(events) if MERGE_DUPLICATES else events
 
@@ -411,7 +419,7 @@ def merge_duplicate_events(events):
                 twin[key] = e[key]
             twin["period_est_min"] = 2.0 * twin["dt_peak_trough_min"]
             twin["fast"] = twin["dt_peak_trough_min"] <= DT_PT_RANGE_MIN[1]
-            twin["vortex"] = twin["fast"] and twin["confined"]
+            twin["vortex"] = twin["fast"] and twin["confined"] and twin["significant"]
     return merged
 
 
@@ -431,17 +439,24 @@ def _stats_panels(fig, axes, events, ymax=None):
     (all candidates grey, vortex BLACK like the curtain boxes). Ticks/labels on top, letters at
     the 8-pt inset."""
     ax_a, ax_b, ax_c, ax_d = axes
-    amp = np.array([e["amp_k"] for e in events])
+
+    def _w(x):
+        """Relative-frequency weights: each histogram is normalised by its own sample size, so
+        the grey (candidates) and black (vortex) SHAPES are directly comparable despite the
+        ~10-50x population-size difference (the standard normalisation for that purpose)."""
+        return np.full(np.size(x), 1.0 / max(np.size(x), 1))
+
+    amp = np.array([e.get("amp_corr_k", e["amp_k"]) for e in events])
     dtp = np.array([e["dt_peak_trough_min"] for e in events])
     fwhm = np.array([e["fwhm_km"] for e in events])
     vortex = np.array([e["vortex"] for e in events])
 
-    bins_a = np.arange(AMP_THRESHOLD_K, STATS_AMP_XLIM_K[1] + 0.01, 2)
-    ax_a.hist(amp, bins=bins_a, color="0.7", label="all candidates")
-    ax_a.hist(amp[vortex], bins=bins_a, color="black", label="vortex")
+    bins_a = np.arange(STATS_AMP_XLIM_K[0], STATS_AMP_XLIM_K[1] + 0.01, 2)
+    ax_a.hist(amp, bins=bins_a, weights=_w(amp), color="0.7", label="all candidates")
+    ax_a.hist(amp[vortex], bins=bins_a, weights=_w(amp[vortex]), color="black", label="vortex")
     ax_a.set_xlim(*STATS_AMP_XLIM_K)
-    ax_a.set_xlabel(r"$\Delta T_{pt}$ / K")
-    ax_a.set_ylabel("events / -")
+    ax_a.set_xlabel(rf"$\Delta T_{{pt}} - {NOISE_AMP_RAISE:.0f}\,\sigma_T$ / K")
+    ax_a.set_ylabel("fraction of events / -")
     ax_a.legend(fontsize=6.5, loc="upper left", framealpha=0.9)
 
     doys = np.array([e.get("doy", np.nan) for e in events], dtype=float) % 366.0
@@ -449,8 +464,9 @@ def _stats_panels(fig, axes, events, ymax=None):
     bins_b = np.sort(np.concatenate([MONTH_START_DOY.astype(float),
                                      MONTH_START_DOY + MONTH_LEN_D / 2.0, [366.0]]))
     if has_doy.any():
-        ax_b.hist(doys[has_doy], bins=bins_b, color="0.7")
-        ax_b.hist(doys[has_doy & vortex], bins=bins_b, color="black")
+        ax_b.hist(doys[has_doy], bins=bins_b, weights=_w(doys[has_doy]), color="0.7")
+        ax_b.hist(doys[has_doy & vortex], bins=bins_b,
+                  weights=_w(doys[has_doy & vortex]), color="black")
     ax_b.set_xlim(1, 366)
     ax_b.set_xticks(MONTH_START_DOY + MONTH_LEN_D / 2.0)
     ax_b.set_xticklabels("JFMAMJJASOND")
@@ -458,15 +474,17 @@ def _stats_panels(fig, axes, events, ymax=None):
 
     finite = np.isfinite(fwhm)
     bins_c = np.arange(0, STATS_FWHM_XLIM_KM[1] + 0.01, 0.25)
-    ax_c.hist(fwhm[finite & (fwhm <= STATS_FWHM_XLIM_KM[1])], bins=bins_c, color="0.7")
-    ax_c.hist(fwhm[vortex], bins=bins_c, color="black")
-    ax_c.axvline(MAX_VERT_FWHM_KM, ls="--", color="C3", lw=1.3)
+    sel_c = finite & (fwhm <= STATS_FWHM_XLIM_KM[1])
+    ax_c.hist(fwhm[sel_c], bins=bins_c, weights=_w(fwhm[sel_c]), color="0.7")
+    ax_c.hist(fwhm[vortex], bins=bins_c, weights=_w(fwhm[vortex]), color="black")
+    for x in (MIN_VERT_FWHM_KM, MAX_VERT_FWHM_KM):
+        ax_c.axvline(x, ls="--", color="C3", lw=1.3)
     ax_c.set_xlim(*STATS_FWHM_XLIM_KM)
     ax_c.set_xlabel("vertical FWHM / km")
 
     bins_d = np.arange(0, EVENT_WINDOW_MIN + 0.75, 0.5)
-    ax_d.hist(dtp, bins=bins_d, color="0.7")
-    ax_d.hist(dtp[vortex], bins=bins_d, color="black")
+    ax_d.hist(dtp, bins=bins_d, weights=_w(dtp), color="0.7")
+    ax_d.hist(dtp[vortex], bins=bins_d, weights=_w(dtp[vortex]), color="black")
     for x in DT_PT_RANGE_MIN:
         ax_d.axvline(x, ls="--", color="C3", lw=1.3)
     ax_d.set_xlim(0, EVENT_WINDOW_MIN + 0.5)
@@ -488,34 +506,58 @@ MONTH_LEN_D = np.array((31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31))
 MONTH_START_DOY = np.concatenate(([1], 1 + np.cumsum(MONTH_LEN_D[:-1])))
 
 
-def _bottom_panels(fig, ax_e, ax_f, events):
-    """Panels e/f: (e) amplitude vs core altitude (dots: grey open candidates, black vortex) and
-    (f) core altitude vs CONTINUOUS day-of-year with the ALTITUDE MARGINAL overlaid as light step
-    lines on a hidden second x-axis anchored to the right edge (replaces the old top-row altitude
-    histogram -- same information as f's y-distribution). Events without a "month" key (model
-    cubes) leave f's scatter empty but keep the marginal."""
-    amp = np.array([e["amp_k"] for e in events])
+def _bottom_panels(fig, ax_e, ax_f, ax_g, ax_h, events):
+    """Bottom row -- each panel pairs with the top-row histogram above it, core altitude on y:
+    (e) amplitude vs z with the two error-weighted fits and the relative-frequency ALTITUDE
+    marginal (filled grey candidates + filled black vortex on a hidden axis at the right edge),
+    (f) day of year vs z, (g) vertical FWHM vs z, (h) peak->trough time vs z.
+    Dots: grey open = candidates, black = vortex."""
+    amp = np.array([e.get("amp_corr_k", e["amp_k"]) for e in events])
+    fwhm = np.array([e["fwhm_km"] for e in events])
+    dtp = np.array([e["dt_peak_trough_min"] for e in events])
     z_core = np.array([e["z_core_m"] for e in events]) / 1000.0
     vortex = np.array([e["vortex"] for e in events], dtype=bool)
 
-    ax_e.scatter(amp[~vortex], z_core[~vortex], s=7, facecolors="none", edgecolors="0.6",
-                 lw=0.5, zorder=2)
-    ax_e.scatter(amp[vortex], z_core[vortex], s=8, color="black", zorder=3)
-    if vortex.sum() >= 10:
-        # descriptive linear fit of the vortex amplitudes vs altitude (NB the lower envelope is
-        # shaped by the altitude-dependent noise-raised threshold, so the slope mixes physical
-        # amplitude growth with detection censoring)
-        b1, b0 = np.polyfit(z_core[vortex], amp[vortex], 1)
-        zz = np.array([z_core[vortex].min(), z_core[vortex].max()])
-        ax_e.plot(b0 + b1 * zz, zz, ls="--", color="C3", lw=1.3, zorder=4)
-        y_lbl = max(38.0, float(zz[0]))
+    def dots(ax, x):
+        ok = np.isfinite(x)
+        ax.scatter(x[ok & ~vortex], z_core[ok & ~vortex], s=7, facecolors="none",
+                   edgecolors="0.6", lw=0.5, zorder=2)
+        ax.scatter(x[ok & vortex], z_core[ok & vortex], s=8, color="black", zorder=3)
+
+    # (e) amplitude vs altitude + weighted fits + altitude marginal
+    dots(ax_e, amp)
+    noise = np.array([e.get("noise_k", 0.0) for e in events])
+    weights = 1.0 / np.maximum(noise, 0.1)
+    for mask, color, dy in ((np.ones_like(vortex), "0.45", 9.0), (vortex, "C3", 0.0)):
+        if mask.sum() < 10:
+            continue
+        b1, b0 = np.polyfit(z_core[mask], amp[mask], 1, w=weights[mask])
+        zz = np.array([z_core[mask].min(), z_core[mask].max()])
+        ax_e.plot(b0 + b1 * zz, zz, ls="--", color=color, lw=1.3, zorder=4)
+        y_lbl = max(38.0, float(zz[0])) + dy
         ax_e.annotate(rf"{b1:.2f} K$\,$km$^{{-1}}$", (b0 + b1 * y_lbl, y_lbl),
                       xytext=(6, 0), textcoords="offset points", va="center",
-                      fontsize=7, color="C3", zorder=6)
+                      fontsize=7, color=color, zorder=6)
     ax_e.set_xlim(*STATS_AMP_XLIM_K)
-    ax_e.set_xlabel(r"$\Delta T_{pt}$ / K")
+    ax_e.set_xlabel(rf"$\Delta T_{{pt}} - {NOISE_AMP_RAISE:.0f}\,\sigma_T$ / K")
     ax_e.set_ylabel(r"core altitude $z$ / km")
+    if len(events):
+        # relative-frequency altitude marginal (both populations, filled) on a hidden axis
+        ax_e2 = ax_e.twiny()
+        bins_z = np.arange(STATS_Z_XLIM_KM[0], STATS_Z_XLIM_KM[1] + 0.01, 1.0)
+        w_all = np.full(z_core.size, 1.0 / max(z_core.size, 1))
+        w_v = np.full(int(vortex.sum()), 1.0 / max(int(vortex.sum()), 1))
+        fx, _, _ = ax_e2.hist(z_core, bins=bins_z, weights=w_all, orientation="horizontal",
+                              color="0.85", zorder=1.2)
+        fv, _, _ = ax_e2.hist(z_core[vortex], bins=bins_z, weights=w_v,
+                              orientation="horizontal", color="black", zorder=1.3)
+        fmax = max(float(np.max(fx)), float(np.max(fv)) if len(fv) else 0.0, 1e-9)
+        ax_e2.set_xlim(fmax / MARGINAL_WIDTH_FRAC, 0)      # anchored at the RIGHT edge
+        ax_e2.set_xticks([])
+        for sp in ax_e2.spines.values():
+            sp.set_visible(False)
 
+    # (f) day of year vs altitude (obs only)
     monthly = [e for e in events if "month" in e]
     if monthly:
         doy = np.array([e["doy"] for e in monthly]) % 366.0
@@ -524,27 +566,24 @@ def _bottom_panels(fig, ax_e, ax_f, events):
         ax_f.scatter(doy[~v_m], z_m[~v_m], s=7, facecolors="none", edgecolors="0.6",
                      lw=0.5, zorder=2)
         ax_f.scatter(doy[v_m], z_m[v_m], s=8, color="black", zorder=3)
-    # altitude marginal on a hidden second x-axis, anchored to the RIGHT edge of panel f
-    if len(events):
-        ax_f2 = ax_f.twiny()
-        bins_z = np.arange(STATS_Z_XLIM_KM[0], STATS_Z_XLIM_KM[1] + 0.01, 1.0)
-        ax_f2.hist(z_core[vortex], bins=bins_z, orientation="horizontal",
-                   histtype="bar", color="black", zorder=1.6)
-        counts, _, _ = ax_f2.hist(z_core, bins=bins_z, orientation="horizontal",
-                                  histtype="step", color="0.65", lw=1.0, ls="--", zorder=1.7)
-        ax_f2.set_xlim(max(float(np.max(counts)), 1.0) / MARGINAL_WIDTH_FRAC, 0)
-        ax_f2.set_xticks([])
-        for sp in ax_f2.spines.values():
-            sp.set_visible(False)
     ax_f.set_xlim(1, 366)
     ax_f.set_xticks(MONTH_START_DOY + MONTH_LEN_D / 2.0)
     ax_f.set_xticklabels("JFMAMJJASOND")
     ax_f.set_xlabel("month")
-    ax_f.set_ylabel(r"core altitude $z$ / km")
-    for ax in (ax_e, ax_f):
+
+    # (g) vertical FWHM vs altitude, (h) peak->trough time vs altitude
+    dots(ax_g, fwhm)
+    for x in (MIN_VERT_FWHM_KM, MAX_VERT_FWHM_KM):
+        ax_g.axvline(x, ls="--", color="C3", lw=1.0, alpha=0.7, zorder=1.5)
+    ax_g.set_xlim(*STATS_FWHM_XLIM_KM)
+    ax_g.set_xlabel("vertical FWHM / km")
+    dots(ax_h, dtp)
+    ax_h.set_xlim(0, EVENT_WINDOW_MIN + 0.5)
+    ax_h.set_xlabel(r"$\Delta t_{pt}$ $(0.5\,T)$ / min")
+
+    for letter, ax in zip("efgh", (ax_e, ax_f, ax_g, ax_h)):
         ax.grid(True, alpha=0.25)
-    _add_panel_label(ax_e, "e")
-    _add_panel_label(ax_f, "f")
+        _add_panel_label(ax, letter)
 
 
 def _curtain_panel(fig, ax, temp2d, times, z, events, curtain_label, letter,
@@ -576,35 +615,27 @@ def _curtain_panel(fig, ax, temp2d, times, z, events, curtain_label, letter,
     return cbar_t
 
 
-def draw_event_figure(events, curtain, rate_txt, out, stats_ymax=None):
-    """THE standard event figure, shared by all variants (cube / single night / all nights):
-    (a-d) amplitude / peak->trough / FWHM / core-altitude histograms over all events, (e) month
-    histogram + (f) core altitude vs month (empty for the model, sparse for one night, filled for
-    the archive), (g) the example curtain spanning the c+d width.
-    `curtain` = dict(temp2d, times, z, events, label, time_scale, time_xlabel, time_formatter)."""
-    fig = plt.figure(figsize=(13.0, 7.2), constrained_layout=True)
-    gs = fig.add_gridspec(2, 4, height_ratios=(1.0, 1.45))
+def draw_event_figure(events, rate_txt, out, zlim, stats_ymax=None):
+    """THE standard event figure (cube / single night / all nights): FOUR CONSISTENT COLUMNS --
+    top row = relative-frequency histograms of amplitude / month / FWHM / peak->trough time,
+    bottom row = the same parameter vs core altitude (shared z axis, `zlim`). The former
+    example-curtain panel is gone; individual measurements get their own plots."""
+    fig = plt.figure(figsize=(13.0, 6.6), constrained_layout=True)
+    gs = fig.add_gridspec(2, 4, height_ratios=(0.8, 1.45))
     axes = tuple(fig.add_subplot(gs[0, i]) for i in range(4))
-    ax_e = fig.add_subplot(gs[1, 0])
-    ax_f = fig.add_subplot(gs[1, 1])
-    ax_curtain = fig.add_subplot(gs[1, 2:])
+    bots = tuple(fig.add_subplot(gs[1, i]) for i in range(4))
 
     _stats_panels(fig, axes, events, ymax=stats_ymax)
-    _bottom_panels(fig, ax_e, ax_f, events)
-    _curtain_panel(fig, ax_curtain, curtain["temp2d"], curtain["times"], curtain["z"],
-                   curtain["events"], curtain["label"], "g",
-                   curtain["time_scale"], curtain["time_xlabel"], curtain["time_formatter"])
-    zlim = curtain.get("zlim_km") or (curtain["z"].min() / 1000.0, curtain["z"].max() / 1000.0)
-    ax_curtain.set_ylim(*zlim)
-    ax_e.set_ylim(*zlim)
-    ax_f.set_ylim(*zlim)
-    for ax in (ax_f, ax_curtain):
+    _bottom_panels(fig, *bots, events)
+    for ax in bots:
+        ax.set_ylim(*zlim)
+    for ax in bots[1:]:
         ax.set_ylabel("")
         plt.setp(ax.get_yticklabels(), visible=False)
     fig.get_layout_engine().set(w_pad=0.01, wspace=0.02)
-    ax_e.annotate(rate_txt, xy=(0, 1), xycoords="axes fraction",
-                  xytext=(6, -PANEL_LABEL_PAD_Y_PT), textcoords="offset points",
-                  ha="left", va="top", fontsize=7, bbox=base.LABEL_BOX_ROUND, zorder=7)
+    bots[0].annotate(rate_txt, xy=(0, 1), xycoords="axes fraction",
+                     xytext=(6, -PANEL_LABEL_PAD_Y_PT), textcoords="offset points",
+                     ha="left", va="top", fontsize=7, bbox=base.LABEL_BOX_ROUND, zorder=7)
     fig.savefig(out, dpi=DPI, facecolor="w", bbox_inches="tight")
     plt.close(fig)
 
@@ -612,8 +643,8 @@ def draw_event_figure(events, curtain, rate_txt, out, stats_ymax=None):
 def write_csv(events, col_xy, out, extra_fields=()):
     fields = ["col", "x_km", "y_km", "t_core_s", "z_core_m", "amp_k", "dt_peak_trough_min",
               "dt_level_min", "dt_box_min", "period_est_min", "fwhm_km", "core_tprime_k",
-              "noise_k", "thr_eff_k", "fast", "warm", "confined", "edge_truncated", "vortex"] \
-        + list(extra_fields)
+              "amp_corr_k", "noise_k", "thr_eff_k", "fast", "warm", "confined", "significant",
+              "edge_truncated", "vortex"] + list(extra_fields)
     with open(out, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(fields)
@@ -730,12 +761,8 @@ def main_obs():
           f"{len(events)} candidates, "
           f"{n_vort} vortex ({n_vort / hours:.2f} / h)  [{time.time() - t0:.1f} s]")
     tag = f"coral_{start:%Y%m%d}_lidar_events{OUT_SUFFIX}"
-    curtain = {"temp2d": n["temp2d"], "times": n["times"], "z": n["z"], "events": events,
-               "label": f"CORAL | {start:%Y-%m-%d}",
-               "time_scale": 3600.0, "time_xlabel": "time / UTC",
-               "time_formatter": mticker.FuncFormatter(_fmt_hhmm), "zlim_km": OBS_ZLIM_KM}
-    draw_event_figure(events, curtain, f"{n_vort}/{len(events)} vortex",
-                      OUTPUT_DIR / f"{tag}.png")
+    draw_event_figure(events, f"CORAL {start:%Y-%m-%d}, {n_vort}/{len(events)} vortex",
+                      OUTPUT_DIR / f"{tag}.png", zlim=OBS_ZLIM_KM)
     write_csv([events], np.array([[np.nan, np.nan]]), OUTPUT_DIR / f"{tag}.csv")
     print(f"  wrote {tag}.png / .csv  [{time.time() - t0:.1f} s total]")
 
@@ -770,21 +797,15 @@ def main_obs_all():
     if len(failed) > 10:
         print(f"  ... and {len(failed) - 10} more")
 
-    ref_night = analyze_night(OBS_FILE, keep_curtain=True)
-    curtain = {"temp2d": ref_night["temp2d"], "times": ref_night["times"], "z": ref_night["z"],
-               "events": ref_night["events"],
-               "label": f"CORAL | {ref_night['start']:%Y-%m-%d}",
-               "time_scale": 3600.0, "time_xlabel": "time / UTC",
-               "time_formatter": mticker.FuncFormatter(_fmt_hhmm), "zlim_km": OBS_ZLIM_KM}
-
     tag = f"coral_allnights_lidar_events{OUT_SUFFIX}"
     rate_txt = f"{len(nights)} nights, {n_vort}/{len(events)} vortex"
-    draw_event_figure(events, curtain, rate_txt, OUTPUT_DIR / f"{tag}.png",
+    draw_event_figure(events, rate_txt, OUTPUT_DIR / f"{tag}.png", zlim=OBS_ZLIM_KM,
                       stats_ymax=STATS_YMAX_ARCHIVE)
 
     fields = ["night", "month", "t_core_s", "z_core_m", "amp_k", "dt_peak_trough_min",
               "dt_level_min", "dt_box_min", "period_est_min", "fwhm_km", "core_tprime_k",
-              "noise_k", "thr_eff_k", "fast", "warm", "confined", "edge_truncated", "vortex"]
+              "amp_corr_k", "noise_k", "thr_eff_k", "fast", "warm", "confined", "significant",
+              "edge_truncated", "vortex"]
     with open(OUTPUT_DIR / f"{tag}.csv", "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(fields)
@@ -829,11 +850,12 @@ def main_obs_sweep():
         for m in modes:
             n_cand = n_vort = 0
             for night in nights_by_mode[m]:
-                sel = [dict(e) for e in night["events"]
-                       if e["amp_k"] >= thr + NOISE_AMP_RAISE * e["noise_k"]]
+                sel = [dict(e) for e in night["events"] if e["amp_k"] >= thr]
                 merged = merge_duplicate_events(sel)
                 n_cand += len(merged)
-                n_vort += sum(e["fast"] and e["confined"] for e in merged)
+                n_vort += sum(e["fast"] and e["confined"] and
+                              e["amp_k"] - NOISE_AMP_RAISE * e["noise_k"] >= thr
+                              for e in merged)
             counts[m][0].append(n_cand)
             counts[m][1].append(n_vort)
         print(f"  >= {thr:4.1f} K:  " + "  ".join(
@@ -849,20 +871,23 @@ def main_obs_sweep():
 
     dists = {}
     for m in modes:
-        amps, vorts = [], []
+        amps, vorts = [], []      # amps collects (raw, corrected) tuples
         for night in nights_by_mode[m]:
             merged = merge_duplicate_events([dict(e) for e in night["events"]])
-            # NOISE-CORRECTED amplitude: with amp_corr = amp - RAISE*sigma the sweep criterion
-            # amp >= thr + RAISE*sigma becomes amp_corr >= thr, so this histogram is the EXACT
-            # derivative of panels a/b on the same axis (no floor-shaped fake maxima)
-            amps.extend(e["amp_k"] - NOISE_AMP_RAISE * e["noise_k"] for e in merged)
+            # candidates: RAW amp (uniform candidate threshold); vortex: CORRECTED amp - 2sigma
+            # (its uniform threshold acts on the corrected value) -- each histogram is the exact
+            # derivative of its own cumulative curve
+            amps.extend((e["amp_k"], e["amp_k"] - NOISE_AMP_RAISE * e["noise_k"])
+                        for e in merged)
             vorts.extend(e["fast"] and e["confined"] for e in merged)
-        dists[m] = (np.array(amps), np.array(vorts, dtype=bool))
+        raw, corr = np.array(amps).T
+        dists[m] = (raw, corr, np.array(vorts, dtype=bool))
 
     thr_arr = SWEEP_THRESHOLDS_K
     sel_hi = thr_arr >= SWEEP_FIT_HIGH_K
     sel_lo = thr_arr <= SWEEP_FIT_LOW_K
-    bins_c = np.arange(SWEEP_THRESHOLDS_K.min(), 80.01, 1.0)
+    bins_c = np.arange(SWEEP_THRESHOLDS_K.min(), 80.01, 1.0)   # raw for candidates,
+    #   corrected (amp - RAISE*sigma) for the vortex-eligible solid lines
     fig, (ax_a, ax_b, ax_c, ax_d) = plt.subplots(1, 4, figsize=(16.2, 3.6),
                                                  constrained_layout=True)
     for m in modes:
@@ -884,9 +909,9 @@ def main_obs_sweep():
                 slope, icpt = np.polyfit(thr_arr[sel][good], np.log10(series[sel][good]), 1)
                 ax_b.plot(thr_arr[xext], 10.0 ** (icpt + slope * thr_arr[xext]),
                           ls=":", color=col, alpha=0.55, lw=1.0, zorder=1.8)
-        amps, vorts = dists[m]
-        ax_c.hist(amps, bins=bins_c, histtype="step", color=col, lw=1.0, ls="--", alpha=0.55)
-        ax_c.hist(amps[vorts], bins=bins_c, histtype="step", color=col, lw=1.6)
+        raw, corr, fc = dists[m]
+        ax_c.hist(raw, bins=bins_c, histtype="step", color=col, lw=1.0, ls="--", alpha=0.55)
+        ax_c.hist(corr[fc], bins=bins_c, histtype="step", color=col, lw=1.6)
 
     # (d) local e-folding rate of the VORTEX counts: a population change would appear as a step;
     # flat curves = single quasi-exponential (no statistically detectable elbow)
@@ -910,7 +935,7 @@ def main_obs_sweep():
             ax.axvline(MODE_DEFAULT_AMP_K[m], ls=":" if m == "bwf" else "--",
                        color=colors[m], lw=1.2, alpha=0.9)
         ax.grid(True, which="both" if ax is ax_b else "major", alpha=0.25)
-        ax.set_xlabel(rf"$\Delta T_{{pt}} - {NOISE_AMP_RAISE:.0f}\,\sigma_T$ / K"
+        ax.set_xlabel(rf"$\Delta T_{{pt}}$ (vortex: $-{NOISE_AMP_RAISE:.0f}\,\sigma_T$) / K"
                       if letter == "c" else r"$\Delta T_{pt}$ threshold / K")
         ax.grid(True, alpha=0.25)
         _add_panel_label(ax, letter)
@@ -939,17 +964,12 @@ def main():
               f"[{time.time() - t0:.1f} s]")
         tag = f"{MODEL_SIM}_lidar_events_cube{case['cube']}{OUT_SUFFIX}"
         if n_ev:
-            col = pick_example_column(col_xy, events_per_col, case["cube"])
             hours = (float(times[-1]) - float(times[0])) / 3600.0
-            curtain = {"temp2d": temp_abs[col], "times": times, "z": z,
-                       "events": events_per_col[col],
-                       "label": f"x {col_xy[col][0]:.0f} km, y {col_xy[col][1]:.0f} km",
-                       "time_scale": 60.0, "time_xlabel": "model time / min",
-                       "time_formatter": None}
             rate_txt = (f"{n_vort}/{n_ev} vortex, "
                         f"{n_vort / (tprime.shape[0] * hours):.2f} / column h")
-            draw_event_figure(events, curtain, rate_txt, OUTPUT_DIR / f"{tag}.png",
-                      stats_ymax=STATS_YMAX_ARCHIVE)
+            draw_event_figure(events, rate_txt, OUTPUT_DIR / f"{tag}.png",
+                              zlim=(SEARCH_ZBAND_M[0] / 1000.0, SEARCH_ZBAND_M[1] / 1000.0),
+                              stats_ymax=STATS_YMAX_ARCHIVE)
         write_csv(events_per_col, col_xy, OUTPUT_DIR / f"{tag}.csv")
         print(f"  wrote {tag}.png / .csv  [{time.time() - t0:.1f} s total]")
 
