@@ -36,6 +36,9 @@ fi
 SIM=$1
 CUBE=${2:-0}
 NOTEST=${3:-}
+# anything after `notest` goes to cube_lid.py untouched (e.g. --tlim=0,360)
+shift $(( $# < 3 ? $# : 3 ))
+EXTRA_ARGS="$*"
 
 mkdir -p "$LOGDIR"
 
@@ -55,5 +58,5 @@ sbatch <<EOF
 set -e
 $SB_MODULES
 cd $MAPY_SRC
-$PLOT_VENV/bin/python cube_lid.py $SIM $NOTEST --cube $CUBE
+$PLOT_VENV/bin/python cube_lid.py $SIM $NOTEST --cube $CUBE $EXTRA_ARGS
 EOF

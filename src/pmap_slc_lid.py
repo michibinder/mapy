@@ -316,7 +316,8 @@ def slc_and_lid(t, var, fpath, slices, dslid, image_folder, pbar, sema):
 
     if itopo == 1:
         amp = int(np.max(ds_xyslices[0].zcrtopo))
-        topo_levels = np.linspace(20, surf_factor * 0.5 * amp, 2)
+        top = surf_factor * 0.5 * amp
+        topo_levels = np.linspace(20, top, 2) if top > 20 else np.array([20.0])
     elif amp0 < 0:
         topo_levels = np.linspace(surf_factor * amp0, -surf_factor * amp0, 12)
     else:
@@ -807,7 +808,14 @@ def lidar_bwf_perturbation(tloc, zcr_km):
     of the full temperature on a uniform z grid (cutoff VERTICAL_CUTOFF), then perturbation = full
     - background. Inputs are (time, z); the vertical grid is time-invariant so one profile of
     heights drives the interpolation to/from the uniform grid the filter needs."""
-    z_ref = np.asarray(zcr_km)[0] if np.ndim(zcr_km) > 1 else np.asarray(zcr_km)
+    zz = np.asarray(zcr_km)
+    if zz.ndim > 1:
+        # skip leading records with no usable height profile (unfinalized dummy of an
+        # aborted run, whose slice data is only the collective NaN padding)
+        usable = np.flatnonzero(np.isfinite(zz).all(axis=1) & (zz.max(axis=1) > zz.min(axis=1)))
+        z_ref = zz[usable[0]] if usable.size else zz[0]
+    else:
+        z_ref = zz
     zuni = np.arange(float(z_ref.min()), float(z_ref.max()), 0.2)
     t_uni = np.array([np.interp(zuni, z_ref, tloc[tt]) for tt in range(tloc.shape[0])])
     _, bg_uni = filter.butterworth_filter(t_uni, cutoff=1/VERTICAL_CUTOFF, fs=1/0.2, order=5, mode='low')
@@ -819,6 +827,13 @@ def plot_vlidar(axlid, dslid, cfg, S, var="t", t=0, fpath=None):
     zlim, surf_factor, xlim_lid = S.zlim, S.surf_factor, S.xlim_lid
     xpp, ypp, lw1, lambdaz, zcut_mf = XPP, YPP, LW1, LAMBDAZ, ZCUT_MF
     clev = S.clev[var]
+
+    # the cursor still refers to the unfiltered record; drop records without a valid time
+    # (unfinalized dummy of an aborted run) — pcolormesh rejects non-finite coordinates
+    cursor_time = float(np.asarray(dslid.time[t].values))
+    finite = np.flatnonzero(np.isfinite(np.asarray(dslid.time.values)))
+    if finite.size < dslid.time.size:
+        dslid = dslid.isel(time=finite)
 
     time_res = (dslid.time[-1] - dslid.time[-2]).values * 60 # min
     if var == "mf":
@@ -893,9 +908,9 @@ def plot_vlidar(axlid, dslid, cfg, S, var="t", t=0, fpath=None):
     axlid.set_ylim(zlim)
     axlid.grid()
     
-    hrs, rem = divmod(dslid.time[t].values*3600, 3600)
+    hrs, rem = divmod(cursor_time*3600, 3600)
     mins, secs = divmod(rem, 60)
-    axlid.axvline(x=[dslid.time[t].values], color='black', lw=lw1, ls='--') # ymin=zlim[0],ymax=zlim[1]
+    axlid.axvline(x=cursor_time, color='black', lw=lw1, ls='--') # ymin=zlim[0],ymax=zlim[1]
     axt.text(XLBL, ypp-0.1, f"Time: {int(hrs):02d}:{int(mins):02d}:{int(secs):02d}s ({t:03d})", transform=axt.transAxes, weight='bold', bbox={"boxstyle" : "round", "lw":0.67, "facecolor":"white", "edgecolor":"black"})
     if 'xpos' in dslid.attrs:
         axt.text(XLBL, ypp, f"x: {float(dslid.attrs['xpos']):.1f}km, y: {float(dslid.attrs['ypos']):.1f}km", transform=axt.transAxes, weight='bold', bbox={"boxstyle" : "round", "lw":0.67, "facecolor":"white", "edgecolor":"black"})
@@ -985,6 +1000,7 @@ if __name__ == '__main__':
 
     test = True
     zslice_km = None
+    xlid_cli = None
     for a in sys.argv[3:]:
         if a == "notest":
             test = False
@@ -993,6 +1009,12 @@ if __name__ == '__main__':
                 zslice_km = float(a.split("=", 1)[1])
             except ValueError:
                 zslice_km = None
+        elif a.startswith("--xlid="):
+            # virtual-lidar x position: a value in km, or "cube<N>" = centre of cube_<N>.nc.
+            # The REGIONS default is frame-specific (CORAL sits at x=0 in the sam/ERA5 frame
+            # but at x~114 km in the older projection the 400 m runs use), so a run in the
+            # other frame must say where its lidar goes instead of inheriting the default.
+            xlid_cli = a.split("=", 1)[1]
     region = simulation.split("_")[0]
     ncpus = mp.cpu_count()-2 # use maximum here but check number of tasks --> ntasks
     ncpus = 40  # ~5GB/worker (per-frame data+figure) -> 40 fit in --mem=240G; 50 -> OOM/swap
@@ -1009,6 +1031,20 @@ if __name__ == '__main__':
     reg = REGIONS.get(region, {})
     xlim_lid = None
     xlid = reg.get("xlid", 0)
+    if xlid_cli is not None:
+        if xlid_cli.startswith("cube"):
+            icube = int(xlid_cli[4:] or 0)
+            rects = get_cube_footprints(fpath)
+            match = [r for r in rects if r[4] == str(icube)]
+            if not match:
+                raise SystemExit(f"--xlid={xlid_cli}: no cube_{icube}.nc in {fpath}")
+            x0, x1, y0, y1, _ = match[0]
+            xlid = 0.5 * (x0 + x1)
+            print(f"[i]  lidar x from cube_{icube} centre: x={xlid:.1f} km "
+                  f"(cube y centre {0.5 * (y0 + y1):.1f} km)")
+        else:
+            xlid = float(xlid_cli)
+            print(f"[i]  lidar x from command line: x={xlid:.1f} km")
     kslice = reg.get("zslice", 2)
     if zslice_km is not None:
         kslice, _kz = nearest_zslice_index(fpath, zslice_km)
@@ -1029,7 +1065,8 @@ if __name__ == '__main__':
     print(f"[i]  Files loaded in {elapsed / 60:.2f}min.")
 
     if xlim_lid is None:
-        xlim_lid = [float(dsxz.time.min().values), float(dsxz.time.max().values)]
+        # nan-safe: an aborted run leaves the unfinalized dummy t=0 record in the slice files
+        xlim_lid = [float(np.nanmin(dsxz.time.values)), float(np.nanmax(dsxz.time.values))]
 
     amp0 = _cfg.get("define_orography", {}).get("args", {}).get("amplitude", 0.0)
     itopo = int(0 if amp0 else 1)
@@ -1060,7 +1097,8 @@ if __name__ == '__main__':
         print(f"[i]  Virtual airplane-based profile (ALIMA)!")
 
     # xlim_lid = [0,ds_xz.time.max().values]
-    trange = [np.abs(dsxz.time.values - xlim_lid[0]).argmin(), np.abs(dsxz.time.values - xlim_lid[1]).argmin()]
+    trange = [int(np.nanargmin(np.abs(dsxz.time.values - xlim_lid[0]))),
+              int(np.nanargmin(np.abs(dsxz.time.values - xlim_lid[1])))]
     # trange = [300,trange[1]]
     # trange = [0,90]
 

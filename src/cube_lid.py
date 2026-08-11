@@ -93,8 +93,14 @@ AUTO_CENTER_ON_CUBE = True
 # the cube corner, so center_view_on_cube's clamp slides its window ~8 km NW to (9800, -82200) to keep
 # the full 20 km box inside cube_0 (user-chosen: clamp to keep a clean cube).
 # Earlier reference windows: AUTO_CENTER (cube centres); r1: {0: (-4400.0, -56800.0), 1: (93800.0, 23800.0)}
+# 200 m run: columns of strongest peak-to-trough T amplitude at 57 km over the whole run
+# (find_lidar_hotspot.py): cube 0 = 71.5 K, cube 1 = 51.9 K. Both sit >10 km inside their cube,
+# so the 20 km window is centred on them without clamping.
 WINDOW_CENTER_OVERRIDES = {
     "darwin_240718_400m_coralT_ifs_wcoast": {0: (12600.0, -89800.0), 1: (119800.0, 39000.0)},
+    "darwin_200m_coralT_wcoast": {0: (15700.0, -50300.0), 1: (119500.0, 57900.0)},
+    # ts90 run: strongest peak-to-trough T at 57 km, >10 km inside the cube (find_lidar_hotspot.py)
+    "darwin_200m_coralT_wcoast_ts90": {0: (31300.0, -25300.0), 1: (73900.0, 10300.0)},
 }
 VIRTUAL_LIDAR_LOCATION = (-10200.0, -62200.0)
 # QUARTER_CUT_REMOVED_CORNER is computed from CAMERA_YAW_DEG below (it must track the viewer-facing
@@ -108,17 +114,10 @@ X_LIMITS = (VIRTUAL_LIDAR_LOCATION[0] - HALF_WINDOW, VIRTUAL_LIDAR_LOCATION[0] +
 Y_LIMITS = (VIRTUAL_LIDAR_LOCATION[1] - HALF_WINDOW, VIRTUAL_LIDAR_LOCATION[1] + HALF_WINDOW)
 Z_LIMITS = (None, None)
 
-# Optional time-index limits `(start, stop)` for rendering (Python slice semantics);
-# None uses the full available time range.
+# Time-index limits `(start, stop)` for rendering (Python slice semantics); None = all frames.
+# Set per run with --tlim=START,STOP (e.g. 0,360 = the first hour at a 10 s cube cadence).
 TIME_LIMITS = None
 
-# Start the animation (and the lidar x-axis) this many seconds after the cube output begins;
-# None starts at the first cube frame. The cube 'time' coordinate is the model time (seconds since
-# the run reference), opened undecoded so the x-axis / labels read absolute model time (i.e. how
-# far into the simulation we are) with MODEL_TIME_ORIGIN as the zero.
-# Skip the first two hours of simulation time: this run's cubes start at model time 01:15:01, so a
-# 45 min offset makes the animation (and lidar x-axis) begin at model time ~02:00.
-ANIMATION_START_OFFSET_S = 45 * 60
 MODEL_TIME_ORIGIN = 0.0
 
 # Altitude (m) of the horizontal w cross-section and of the cube T' slice reference level.
@@ -452,10 +451,6 @@ def select_time_indices(ds):
     total_time_indices = int(valid.size)
     start, stop = 0, total_time_indices
 
-    if ANIMATION_START_OFFSET_S is not None:
-        valid_times = times[valid]
-        start = int(np.searchsorted(valid_times - valid_times[0], float(ANIMATION_START_OFFSET_S)))
-
     if TIME_LIMITS is not None:
         if len(TIME_LIMITS) != 2:
             raise ValueError("TIME_LIMITS must be None or a tuple/list of (start, stop).")
@@ -469,8 +464,8 @@ def select_time_indices(ds):
     stop = max(0, min(stop, total_time_indices))
     if stop <= start:
         raise ValueError(
-            f"Empty time selection (start={start}, stop={stop}) for total_time_indices={total_time_indices} "
-            f"with ANIMATION_START_OFFSET_S={ANIMATION_START_OFFSET_S!r}, TIME_LIMITS={TIME_LIMITS!r}."
+            f"Empty time selection (start={start}, stop={stop}) for "
+            f"total_time_indices={total_time_indices} with TIME_LIMITS={TIME_LIMITS!r}."
         )
 
     return [int(i) for i in valid[start:stop]]
@@ -1574,7 +1569,8 @@ def render_combined_frame(
     # crop all three renders to a common bbox so every cube fills its axes at the same size
     img_classic, img_xy, img_xz = crop_all_to_common([img_classic, img_xy, img_xz])
 
-    fig = plt.figure(figsize=figure_size, dpi=dpi, constrained_layout=True)
+    fig = plt.figure(figsize=plt_helper.macro_block_figsize(*figure_size, dpi), dpi=dpi,
+                     constrained_layout=True)
     outer = fig.add_gridspec(2, 2, width_ratios=[1.0, RIGHT_COLUMN_WIDTH_RATIO])
 
     ax_ul = fig.add_subplot(outer[0, 0])
@@ -2037,7 +2033,7 @@ def run_animation(simulation_name: str, cube_index: int = 0, render_all: bool = 
 
     print()
     print(f"Rendering {len(time_indices)} of {int(ds.sizes[TIME_NAME])} available time indices.")
-    print("Applied time-index limits:", TIME_LIMITS, " start offset (s):", ANIMATION_START_OFFSET_S)
+    print("Applied time-index limits:", TIME_LIMITS)
     print(
         "Virtual lidar x-limits use plotted model-time range:",
         f"{format_elapsed_hms(time_axis_limits[0])} to {format_elapsed_hms(time_axis_limits[1])}",
@@ -2087,11 +2083,17 @@ def parse_args():
                         help="'notest' renders the full animation; anything else renders a single test frame")
     parser.add_argument("--cube", type=int, default=0, dest="cube_index",
                         help="cube index to animate (cube_<N>.nc), default 0")
+    parser.add_argument("--tlim", default=None,
+                        help="time-index range START,STOP (e.g. 0,360 = the first hour at a "
+                             "10 s cube cadence); default renders every frame")
     return parser.parse_args()
 
 
 def main():
+    global TIME_LIMITS
     args = parse_args()
+    if args.tlim is not None:
+        TIME_LIMITS = tuple(int(v) if v else None for v in args.tlim.split(","))
     configure_headless_rendering()
     run_animation(args.simulation_directory, cube_index=args.cube_index, render_all=(args.mode == "notest"))
 

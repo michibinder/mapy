@@ -463,7 +463,12 @@ def precompute_ambient(fpath, slices):
                        ("slices_z.nc", {"z": slices["z"]})):
         # use a context manager so no slice file handle is left open across the worker fork
         with xr.open_dataset(os.path.join(fpath, fname), decode_times=False) as ds:
-            _reference_state(ambient, ds.isel(time=0, **sel), reference_fpath, fname, sel)
+            # only the geometry (zcr) of the target matters here; an aborted run leaves an
+            # unfinalized dummy first record whose zcr is the collective NaN padding, so take
+            # the first record that carries a real time stamp
+            valid = np.flatnonzero(np.isfinite(np.asarray(ds["time"].values)))
+            it = int(valid[0]) if valid.size else 0
+            _reference_state(ambient, ds.isel(time=it, **sel), reference_fpath, fname, sel)
     return True
 
 
@@ -958,11 +963,37 @@ def major_formatter_lat(x, pos):
     return "%.f°S" % abs(x)
 
 
+MACRO_BLOCK_SIZE = 16
+
+
+def macro_block_figsize(width_in, height_in, dpi):
+    """Round a figsize (inches) UP so that width*dpi and height*dpi are whole multiples
+    of MACRO_BLOCK_SIZE.
+
+    Any figure whose frames end up in an mp4 should be built through this: h.264 encodes
+    in 16x16 macro blocks, so a frame that is not a multiple of 16 gets padded by
+    resize_to_macro_block, which used to show up as a black (now white) border along the
+    bottom and right edge. Rounding the figure instead means there is nothing to pad and
+    the video is exactly the figure. The growth is at most 15 px per axis (0.15 in at
+    dpi 100), i.e. visually irrelevant, and it works for dynamically sized figures too.
+
+    `dpi` must be the dpi the FRAME is rasterised at -- fig.dpi for canvas.buffer_rgba(),
+    or the savefig dpi. Frames saved with bbox_inches='tight' cannot use this: that option
+    re-crops to the content, so the pixel size is not figsize*dpi and is not even constant
+    between frames. Drop bbox_inches for animation frames.
+    """
+    def up(inches):
+        px = int(np.ceil(inches * dpi))
+        px = (px + MACRO_BLOCK_SIZE - 1) // MACRO_BLOCK_SIZE * MACRO_BLOCK_SIZE
+        return px / dpi
+    return (up(width_in), up(height_in))
+
+
 def create_animation(image_folder, animation_name, fps=10):
     """Create animation (mp4) from pngs"""
 
     filenames        = sorted(os.listdir(image_folder))
-    macro_block_size = 16
+    macro_block_size = MACRO_BLOCK_SIZE
 
     # Increase the probesize to give FFmpeg more data to estimate the rate
     # writer_options = {'ffmpeg_params': ['-probesize', '100M']}  # Increase probesize to 5MB
@@ -979,13 +1010,21 @@ def create_animation(image_folder, animation_name, fps=10):
     print("[i]  MP4 Video created successfully!")
 
 
-def resize_to_macro_block(image, macro_block_size):
-    """Function to make image dimensions divisible by macro block size"""
+def resize_to_macro_block(image, macro_block_size, pad_value=255):
+    """Function to make image dimensions divisible by macro block size
+
+    h.264 encodes in 16x16 macro blocks, so frames whose size is not a multiple of
+    macro_block_size are padded at the bottom/right. `pad_value` is the fill: 255 =
+    white, which disappears into the white figure background (np.pad's 'constant'
+    default of 0 drew a black L-shaped border along those two edges). Frames sized to
+    a multiple of macro_block_size (see dyn_overview.FRAME_PX) are returned untouched.
+    """
     height, width = image.shape[:2]
     new_height = (height + macro_block_size - 1) // macro_block_size * macro_block_size
     new_width = (width + macro_block_size - 1) // macro_block_size * macro_block_size
     if (new_height != height) or (new_width != width):
-        image = np.pad(image, ((0, new_height - height), (0, new_width - width), (0, 0)), 'constant')
+        image = np.pad(image, ((0, new_height - height), (0, new_width - width), (0, 0)),
+                       'constant', constant_values=pad_value)
     return image
 
 

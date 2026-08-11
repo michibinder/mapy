@@ -796,7 +796,9 @@ def render_frame(state, time_index):
     dx_km = float(np.mean(np.diff(x_km))) if x_km.size > 1 else 0.4
 
     left_axes_w = (FIG_WIDTH - AXES_MARGIN_IN) / (1.0 + RIGHT_WIDTH_RATIO)
-    fig = plt.figure(figsize=(FIG_WIDTH, left_axes_w * n + CBAR_HEADROOM_IN), layout="constrained")
+    figsize = plt_helper.macro_block_figsize(FIG_WIDTH, left_axes_w * n + CBAR_HEADROOM_IN,
+                                             plt.rcParams["figure.dpi"])
+    fig = plt.figure(figsize=figsize, layout="constrained")
     gs = fig.add_gridspec(n, 2, width_ratios=[1.0, RIGHT_WIDTH_RATIO])
     left_axes, right_axes = [], []
     for r in range(n):

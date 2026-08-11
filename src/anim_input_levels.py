@@ -2,33 +2,37 @@
 
 6-panel figure (2 rows x 3 columns), one frame per hourly input file -> mp4:
 top row    = transient-BC input files (input_0..N.nc), interpolated to
-             3 / 40 / 60 km geometric altitude;
+             3 / 40 / 80 km geometric altitude;
 bottom row = the simulation's slices_z.nc at the same altitudes and the
              nearest output time (blank when the run does not cover the hour).
 Per panel: wind-speed shading + geopotential-analog pressure contours +
-wind vectors (surface barbs on the 3 km column, where the "L" marks the
-interior pressure minimum). Purpose: compare the eastward-propagating
-synoptic low in the forcing with what the free-running interior does.
+wind vectors (surface barbs on the 3 km column) and a red cross at the CORAL
+lidar site. Purpose: compare the eastward-propagating synoptic low in the
+forcing with what the free-running interior does.
 
 NB the input row masks terrain above 3 km (geometric interpolation); the
 output 3 km slice is terrain-following below the 10 km hybrid transition,
-so it is gap-free but sits above 3 km over high orography (the low search
-there skips columns with orog > OROG_MASK_M).
+so it is gap-free but sits above 3 km over high orography (with SHOW_LOW the
+low search there skips columns with orog > OROG_MASK_M).
 
 Usage:  post-venv python anim_input_levels.py [SIM] [test]
-        SIM default darwin_240718_era5_4km_beta_iles; "test" renders only
-        the first output-covered frame.
+        SIM default darwin_240718_era5_4km_beta_iles (pass the sam runs explicitly,
+        e.g. sam_dear_moist_21utc_z120_aniso); "test" renders only
+        the first output-covered frame.  The input directory and the sponge
+        width are read from the run's own config snapshot (both absorber schemas
+        are handled: new `xbnd_nwidth`*dx and old `widthx`).
 """
 import os
 import glob
 import sys
+from pathlib import Path
 import numpy as np
 import xarray as xr
+import yaml
 from scipy.ndimage import gaussian_filter
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
 from cmcrameri import cm as cmc
 
 SRC = os.path.dirname(os.path.abspath(__file__))
@@ -39,26 +43,63 @@ plt.style.use(f"{SRC}/latex_default.mplstyle")
 SIM = sys.argv[1] if len(sys.argv) > 1 else "darwin_240718_era5_4km_beta_iles"
 TEST = "test" in sys.argv[2:]
 
-IN = "/work/bd0620/b309199/data/nests/darwin_240718_era5_input_fullorog_beta"
-FILES = sorted(glob.glob(f"{IN}/input_*.nc"),
-               key=lambda f: int(f.split("_")[-1].split(".")[0]))
-SLICES = f"/scratch/b/b309199/{SIM}/slices_z.nc"
-OUT = f"/work/bd0620/b309199/mapy/data/pmap-animations/{SIM}_inputlev"
-os.makedirs(OUT, exist_ok=True)
+ON_JUPITER = Path("/e/project1/gwturb").is_dir()
+RUNDIR = "/e/scratch/gwturb/binder5" if ON_JUPITER else "/scratch/b/b309199"
+OUTBASE = ("/e/project1/gwturb/binder5" if ON_JUPITER else "/work/bd0620/b309199") + "/mapy/data/pmap-animations"
 
 P00, CP, RD = 1.0e5, 1004.0, 287.05
 NZLOW = 60
-SPONGE_KM = 600.0
+SPONGE = {"wx": 600.0, "wy": 600.0}  # lateral absorber widths / km (config overrides)
+SPONGE_COLOR = "black"               # inner-edge line, as in dyn_overview.py
+SPONGE_LW = 1.0
+SPONGE_LS = (0, (1, 1.4))
 BARB_STRIDE = 52
 MAX_DT_S = 300.0
 OROG_MASK_M = 1000.0
+CORAL_XY_KM = (0.0, 0.0)  # the era5 4 km grids are centred on the lidar
+SHOW_LOW = False          # True -> also track the interior pressure minimum ("L")
+
+
+def run_config(sim):
+    """The run's config snapshot (any yml in the run dir carrying the grid)."""
+    for f in sorted(glob.glob(f"{RUNDIR}/{sim}/*.yml")):
+        try:
+            c = yaml.safe_load(open(f))
+        except Exception:
+            continue
+        if isinstance(c, dict) and "time_dependent_bc" in c:
+            return c
+    return {}
+
+
+CFG = run_config(SIM)
+IN = CFG.get("time_dependent_bc", {}).get("input_directory")
+if IN is None:
+    sys.exit(f"no time_dependent_bc.input_directory in {RUNDIR}/{SIM}/*.yml")
+ABS = CFG.get("absorber", {})
+if "xbnd_nwidth" in ABS or "ybnd_nwidth" in ABS:  # real_cases schema: width in cells
+    dx = (float(CFG["xmax"]) - float(CFG["xmin"])) / (int(CFG["nx"]) - 1)
+    dy = (float(CFG["ymax"]) - float(CFG["ymin"])) / (int(CFG["ny"]) - 1)
+    SPONGE = {"wx": float(ABS.get("xbnd_nwidth", 0)) * dx / 1e3,
+              "wy": float(ABS.get("ybnd_nwidth", 0)) * dy / 1e3}
+elif "widthx" in ABS or "widthy" in ABS:
+    SPONGE = {"wx": float(ABS.get("widthx", 0.0)) / 1e3,
+              "wy": float(ABS.get("widthy", 0.0)) / 1e3}
+print(f"[i] sponges: wx={SPONGE['wx']:.0f} km, wy={SPONGE['wy']:.0f} km")
+
+FILES = sorted(glob.glob(f"{IN}/input_*.nc"),
+               key=lambda f: int(f.split("_")[-1].split(".")[0]))
+SLICES = f"{RUNDIR}/{SIM}/slices_z.nc"
+FIG_DPI = 130
+OUT = f"{OUTBASE}/{SIM}_inputlev"
+os.makedirs(OUT, exist_ok=True)
 
 LEVELS = [  # (label, height m, cmap, vmax, is_low_level, smooth_sigma_cells)
     (r"$z=3$ km",  3000.0,  cmc.tokyo,  40.0,  True,  8.0),
     (r"$z=40$ km", 40000.0, cmc.batlow, 130.0, False, 10.0),
-    (r"$z=60$ km", 60000.0, cmc.batlow, 130.0, False, 10.0),
+    (r"$z=80$ km", 80000.0, cmc.batlow, 130.0, False, 10.0),
 ]
-TAGS = ["3km", "40km", "60km"]
+TAGS = ["3km", "40km", "80km"]
 SIG = {tag: lev[5] for tag, lev in zip(TAGS, LEVELS)}
 
 def press(exner):
@@ -90,8 +131,6 @@ z0 = np.take_along_axis(zslab, k0[..., None], axis=2)[..., 0]
 z1 = np.take_along_axis(zslab, k1[..., None], axis=2)[..., 0]
 w3 = ((H3 - z0) / (z1 - z0)).astype("float32")
 mask3 = (~has) | (zslab[:, :, 0] >= H3)
-# single indices for the (uniform) upper levels
-kin = {tag: int(np.abs(zcol - lev[1]).argmin()) for tag, lev in zip(TAGS[1:], LEVELS[1:])}
 d0.close()
 
 def interp3(fslab):
@@ -128,8 +167,34 @@ tout_ok = np.isfinite(tout)
 zsl = dsl.z.values
 kz = {tag: int(np.abs(zsl - lev[1]).argmin()) for tag, lev in zip(TAGS, LEVELS)}
 kz0 = int(np.abs(zsl).argmin())
+
+# The upper columns are pinned to whatever the run actually wrote: output z
+# grids differ per case (the darwin family stops at 60 km, sam_180616 reaches
+# 100 km).  Snap the requested altitudes to the nearest output level, relabel,
+# and use the snapped height for the input row too, so both rows stay at the
+# same altitude instead of the panel quietly lying about it.
+for j in range(1, len(LEVELS)):
+    label, H, cmap, vmax, is_low, sigma = LEVELS[j]
+    Hout = float(zsl[kz[TAGS[j]]])
+    if abs(Hout - H) > 500.0:
+        print(f"[i]  {TAGS[j]}: no output level at {H/1e3:.0f} km, "
+              f"using the nearest one at {Hout/1e3:.1f} km")
+        LEVELS[j] = (rf"$z={Hout/1e3:.0f}$ km", Hout, cmap, vmax, is_low, sigma)
+
+# input-file indices for the (uniform) upper levels, at the snapped altitudes
+kin = {tag: int(np.abs(zcol - lev[1]).argmin()) for tag, lev in zip(TAGS[1:], LEVELS[1:])}
 it0 = int(np.argmax(tout_ok))
 orog_out = dsl.zcr.isel(time=it0, z=kz0).values  # (nx,ny)
+
+# the input directory usually spans more hours than the run: keep only the
+# frames from the first to the last one the output covers (interior gaps stay
+# and are drawn as "no model output")
+covered = [i for i in range(len(FILES))
+           if np.min(np.where(tout_ok, np.abs(tout - i * 3600.0), np.inf)) <= MAX_DT_S]
+if covered:
+    FRAMES = list(range(covered[0], covered[-1] + 1))
+else:
+    FRAMES = list(range(len(FILES)))
 
 def read_output_frame(tmodel):
     """Nearest output record to model time tmodel [s], or None if uncovered."""
@@ -151,8 +216,8 @@ def read_output_frame(tmodel):
     return out
 
 # interior (non-sponge) mask, for locating the low centre
-xin = (xkm >= xkm[0] + SPONGE_KM) & (xkm <= xkm[-1] - SPONGE_KM)
-yin = (ykm >= ykm[0] + SPONGE_KM) & (ykm <= ykm[-1] - SPONGE_KM)
+xin = (xkm >= xkm[0] + SPONGE["wx"]) & (xkm <= xkm[-1] - SPONGE["wx"])
+yin = (ykm >= ykm[0] + SPONGE["wy"]) & (ykm <= ykm[-1] - SPONGE["wy"])
 interior2d = np.outer(xin, yin)  # (nx,ny)
 
 # fixed pressure-contour levels per altitude, from the smoothed first input
@@ -164,14 +229,21 @@ for tag, (_, _, p, *_) in f0d.items():
     lo, hi = np.nanpercentile(ps, 3), np.nanpercentile(ps, 97)
     pcl[tag] = np.linspace(lo, hi, 13)
 
-def shade_sponge(ax):
-    x0, x1 = xkm[0], xkm[-1]
-    y0, y1 = ykm[0], ykm[-1]
-    kw = dict(color="0.5", alpha=0.15, lw=0, zorder=2.5)
-    ax.add_patch(Rectangle((x0, y0), SPONGE_KM, y1 - y0, **kw))
-    ax.add_patch(Rectangle((x1 - SPONGE_KM, y0), SPONGE_KM, y1 - y0, **kw))
-    ax.add_patch(Rectangle((x0 + SPONGE_KM, y0), (x1 - x0) - 2 * SPONGE_KM, SPONGE_KM, **kw))
-    ax.add_patch(Rectangle((x0 + SPONGE_KM, y1 - SPONGE_KM), (x1 - x0) - 2 * SPONGE_KM, SPONGE_KM, **kw))
+def draw_sponge(ax):
+    """Thin dotted line along the lateral absorber's inner edge (as in dyn_overview)."""
+    kw = dict(color=SPONGE_COLOR, lw=SPONGE_LW, ls=SPONGE_LS, zorder=5,
+              solid_capstyle="butt")
+    wx, wy = SPONGE["wx"], SPONGE["wy"]
+    x0, x1, y0, y1 = xkm[0], xkm[-1], ykm[0], ykm[-1]
+    xin0, xin1, yin0, yin1 = x0 + wx, x1 - wx, y0 + wy, y1 - wy
+    ya, yb = (yin0, yin1) if wy > 0 else (y0, y1)
+    xa, xb = (xin0, xin1) if wx > 0 else (x0, x1)
+    if wx > 0:
+        ax.plot([xin0, xin0], [ya, yb], **kw)
+        ax.plot([xin1, xin1], [ya, yb], **kw)
+    if wy > 0:
+        ax.plot([xa, xb], [yin0, yin0], **kw)
+        ax.plot([xa, xb], [yin1, yin1], **kw)
 
 def draw_panel(ax, fields, lev, tag, letter, terrain, low_extra_mask=None):
     label, H, cmap, vmax, is_low, sigma = lev
@@ -184,14 +256,18 @@ def draw_panel(ax, fields, lev, tag, letter, terrain, low_extra_mask=None):
                     linewidths=0.5, zorder=3)
     if is_low:
         ax.clabel(cs, cs.levels[::2], fmt="%.0f", fontsize=6)
-        search = interior2d if low_extra_mask is None else interior2d & low_extra_mask
-        masked = np.where(search, psm, np.nan)
-        if np.isfinite(masked).any():
-            ix, iy = np.unravel_index(np.nanargmin(masked), masked.shape)
-            ax.plot(xkm[ix], ykm[iy], marker="x", ms=11, mew=2.4,
-                    color="red", zorder=6)
-            ax.text(xkm[ix] + 55, ykm[iy], "L", color="red", weight="bold",
-                    fontsize=15, va="center", ha="left", zorder=6)
+        if SHOW_LOW:
+            search = interior2d if low_extra_mask is None else interior2d & low_extra_mask
+            masked = np.where(search, psm, np.nan)
+            if np.isfinite(masked).any():
+                ix, iy = np.unravel_index(np.nanargmin(masked), masked.shape)
+                ax.plot(xkm[ix], ykm[iy], marker="x", ms=11, mew=2.4,
+                        color="red", zorder=6)
+                ax.text(xkm[ix] + 55, ykm[iy], "L", color="red", weight="bold",
+                        fontsize=15, va="center", ha="left", zorder=6)
+    ax.plot(*CORAL_XY_KM, marker="x", ms=11, mew=2.4, color="red", zorder=6)
+    ax.text(CORAL_XY_KM[0] + 110, CORAL_XY_KM[1], "CORAL", color="red",
+            weight="bold", fontsize=10, va="center", ha="left", zorder=6)
     ax.contour(xkm, ykm, terrain.T, levels=[1.0], colors="0.25",
                linewidths=0.6, zorder=3.2)
     S = BARB_STRIDE
@@ -201,7 +277,7 @@ def draw_panel(ax, fields, lev, tag, letter, terrain, low_extra_mask=None):
     else:
         ax.quiver(xkm[::S], ykm[::S], ub[::S, ::S].T, vb[::S, ::S].T,
                   scale=2200, width=0.0022, zorder=4)
-    shade_sponge(ax)
+    draw_sponge(ax)
     ax.set_aspect("equal")
     ax.set_xlim(xkm[0], xkm[-1])
     ax.set_ylim(ykm[0], ykm[-1])
@@ -221,8 +297,8 @@ LABEL_BOX = {"boxstyle": "round", "lw": 0.67, "facecolor": "white",
 def render_frame(iframe, fn):
     inp, tutc = read_input_frame(fn)
     outp = read_output_frame(iframe * 3600.0)
-    fig, axs = plt.subplots(2, 3, figsize=(16.5, 10.2), sharex=True, sharey=True,
-                            layout="constrained")
+    fig, axs = plt.subplots(2, 3, figsize=plt_helper.macro_block_figsize(16.5, 10.2, FIG_DPI),
+                            sharex=True, sharey=True, layout="constrained")
     for j, (lev, tag) in enumerate(zip(LEVELS, TAGS)):
         pm = draw_panel(axs[0, j], inp[tag], lev, tag, "abc"[j], orog)
         if outp is not None:
@@ -248,13 +324,11 @@ def render_frame(iframe, fn):
                    ha="left", va="bottom", bbox=LABEL_BOX, zorder=6)
     axs[1, 0].text(0.035, 0.035, "PMAP", transform=axs[1, 0].transAxes,
                    ha="left", va="bottom", bbox=LABEL_BOX, zorder=6)
-    fig.savefig(f"{OUT}/frame_{iframe:03d}.png", dpi=130)
+    fig.savefig(f"{OUT}/frame_{iframe:03d}.png", dpi=FIG_DPI)
     plt.close(fig)
     print(f"frame {iframe}: {tutc}" + ("" if outp is not None else "  (no output)"))
 
 if TEST:
-    covered = [i for i in range(len(FILES))
-               if np.min(np.where(tout_ok, np.abs(tout - i * 3600.0), np.inf)) <= MAX_DT_S]
     i = covered[0] if covered else 0
     render_frame(i, FILES[i])
     print("TEST ->", f"{OUT}/frame_{i:03d}.png")
@@ -262,8 +336,8 @@ if TEST:
 
 for f in glob.glob(f"{OUT}/*.png"):
     os.remove(f)
-for iframe, fn in enumerate(FILES):
-    render_frame(iframe, fn)
+for iframe in FRAMES:
+    render_frame(iframe, FILES[iframe])
 
 for f in glob.glob(f"{OUT}/*.mp4"):
     os.remove(f)

@@ -43,6 +43,7 @@ series runs sequentially:
     /home/b/b309199/venvs/post-venv/bin/python build_background_3d.py [N_ONLY]
 optional N_ONLY = build only input_<N_ONLY>.nc (quick test: N_ONLY=0).
 """
+import os
 import sys
 from pathlib import Path
 
@@ -55,23 +56,143 @@ import xarray as xr
 # ======================================================================================
 # CONFIG -- every lever lives here
 # ======================================================================================
-ERA5_FILE = "/work/bd0620/b309199/data/era5-data/sam3d_180616-ml-int.nc"
-JAWARA_FILE = "/work/bd0620/b309199/mapy/data/jawara/jawara_sam_180616.nc"
-GRID_FILE = "/work/bd0620/b309199/mapy/data/pmap-topos/sam_4000m_1100x900_fullorog_z128.nc"
-OUTDIR = "/work/bd0620/b309199/data/nests/sam_180616_era5_input_z128_beta_moist"
+# --- site detection: JUPITER (JSC) vs Levante (DKRZ) -----------------------------------
+# Both machines carry the SAME relative layout under their own base, so only the base
+# differs. transfer_era5_jawara_levante_to_jupiter.sh mirrors the Levante tree to JUPITER.
+ON_JUPITER = Path("/e/project1/gwturb").is_dir()
+BASE = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
 
-# 2018-06-16 case, both days: input_0..input_48 = 06-16T00:00..06-18T00:00 UTC, hourly, for a
-# 48 h run (model_time 0 = 06-16T00:00, time_dependent_bc.nstep = 48). ERA5 + JAWARA both
-# reach 06-18T00:00 exactly (day 1 built 2026-07-23, day 2 appended 2026-07-25).
-T0_UTC = "2018-06-16T00:00"
-N_FILES = 49
+# CASE SWITCH -- sam_180616 BLOCK-MEAN OROGRAPHY rebuild (2026-08-09).
+#
+# The orography was coarsened from GLO-90 by block MAXIMUM, i.e. an envelope orography:
+# peak 3311 -> 2447 m and ridge cells 1555 -> 1271 m (-18.3%) when rebuilt with block-mean,
+# with the terrain amplitude ratio 0.74-0.80 across the wave-forcing lambda_x bands. That
+# excess forced every run to gravity-wave saturation at 36-44 km, where CORAL sits at
+# 0.58-0.80, so the wave broke ~12 km too low, collapsed its own duct by ~50 m/s at
+# 44-52 km and reached the observed 56 km peak with half the amplitude.
+#
+# zcr is TERRAIN-FOLLOWING, so the new orography needs its own GRID_FILE (4 km dummy
+# sam_180616_4km_dummy_z120_meanorog -> build_gridfile_zcr.py) and its own BC inputs; PMAP
+# interpolates nothing on read. Everything else is byte-identical to the wblend set:
+# same z120/nz541 vertical grid, same BLEND_M (40,60) / BLEND_M_WIND (30,50).
+#
+# OUTDIR is a NEW directory so the block-max set stays intact for the comparison.
+# Only the 21 UTC window this time: N_FILES 13 = input_0..12 = 06-16T21:00..06-17T09:00,
+# which is exactly the 12 h run's `time_dependent_bc.nstep: 12`. (The block-max set has 28
+# files because it also fed the 03/09 UTC start-time ensemble; not needed here.)
+ERA5_FILE = str(BASE / "data/era5-data/sam3d_180616-ml-int.nc")
+JAWARA_FILE = str(BASE / "mapy/data/jawara/jawara_sam_180616.nc")
+GRID_FILE = str(BASE / "mapy/data/pmap-topos/sam_4000m_1100x900_meanorog_z120.nc")
+OUTDIR = str(BASE / "data/nests/sam_180616_era5_input_z120_meanorog_wblend_21utc")
+T0_UTC = "2018-06-16T21:00"
+N_FILES = 13
 DT_BC_S = 3600.0
 
+# --- previous case settings, kept for switching back ---------------------------------
+# sam_180616, block-MAX orography, 28 files (21 UTC + the 03/09 UTC ensemble windows):
+#   GRID_FILE = ".../sam_4000m_1100x900_fullorog_z120.nc"
+#   OUTDIR = ".../data/nests/sam_180616_era5_input_z120_beta_moist_wblend_21utc"
+#   T0_UTC = "2018-06-16T21:00"; N_FILES = 28
+# darwin_240718 z90 wblend (2026-08-07), inputs complete on disk:
+#   ERA5_FILE = ".../data/era5-data/sam3d_240718-ml-int.nc"
+#   JAWARA_FILE = ".../mapy/data/jawara/jawara_sam_240718.nc"
+#   GRID_FILE = ".../mapy/data/pmap-topos/sam_4000m_1100x900_fullorog_z90.nc"
+#   OUTDIR = ".../data/nests/darwin_240718_era5_input_z90_wblend_20utc"
+#   T0_UTC = "2024-07-18T20:00"; N_FILES = 9
+
 # ERA5 -> JAWARA transition (m): 5th-order smooth ramp, ERA5-pure below, JAWARA-pure above.
-# BLEND_M_WIND = None -> winds use BLEND_M too; set e.g. (20e3, 40e3) to hand the jet to
+# BLEND_M_WIND = None -> winds use BLEND_M too; set e.g. (30e3, 50e3) to hand the jet to
 # JAWARA lower down (ERA5 winds are sponge-damped above ~45 km).
 BLEND_M = (40e3, 60e3)
-BLEND_M_WIND = None
+BLEND_M_WIND = (30e3, 50e3)
+
+# --- PARAMETRIC STRATOPAUSE SHARPENING (2026-08-10) -----------------------------------
+# Adds a Gaussian to the BLENDED temperature, before any hydrostatic/balance step:
+#
+#     dT(z) = STRATOPAUSE_DT_K * exp( -((z - STRATOPAUSE_Z0_M) / STRATOPAUSE_SIGMA_M)^2 )
+#
+# WHY. CORAL shows a pronounced, narrow stratopause maximum at ~60 km (~255 K); JAWARA has
+# a much broader, weaker one -- it reaches ~250 K already at 50 km and is then almost
+# isothermal to 70 km. No choice of BLEND_M can fix that: a blend is a CONVEX COMBINATION,
+# so it is bounded by its two endpoints everywhere, and neither ERA5 nor JAWARA is that
+# warm at 60 km. What matters dynamically is not the value but the CURVATURE: an
+# isothermal layer pins N^2 at the dry-adiabatic floor (g/T)(g/cp) ~ 3.85e-4 s^-2, whereas
+# CORAL's rise-then-fall gives N^2 ~10% ABOVE that below 60 km and lower above it. That
+# combination is a partial reflector just above 60 km -- it traps energy underneath and
+# enhances the 55-60 km amplitude, which is exactly the amplitude profile CORAL measures
+# (16.9 K at 55 km -> 11.5 at 60 -> 6.5 at 65 -> 2.7 at 70) and exactly what the runs lack.
+#
+# WHY A GAUSSIAN and not a copy of the CORAL profile: it is smooth by construction, so it
+# cannot manufacture the gradient artefacts that a ramped difference profile would; it is
+# ONE knob, so it is a reportable sensitivity rather than a tuning; and it is not circular
+# -- the background is not fitted to the measurement it is later validated against.
+# It also needs no taper: at 40 km the weight is already exp(-6.25) = 0.002 and at the
+# surface exp(-56) = 0, so nothing below the stratosphere is touched.
+#
+# SIZING. At DT 8 K / sigma 8 km the steepest added lapse rate is 0.86*DT/sigma = 0.86 K/km
+# at z0 - sigma/sqrt(2) ~ 54.3 km, which lifts (dT/dz + g/cp) from ~7.8 to ~8.7 K/km, i.e.
+# N^2 up ~11% through 52-57 km and correspondingly down above ~64 km.
+# EXPECT ~10% on T' directly (T' = (N^2 T/g) * xi) PLUS whatever the partial trapping adds.
+# It will NOT close the 55-60 km gap on its own -- the self-induced critical layer (bb u
+# collapsing to 5-10 m/s near 57 km, capping T'_sat ~ 0.5*u at 2.5-5 K against an observed
+# 6.5-17 K) is the larger term.
+#
+# 0.0 = OFF = byte-identical output to before this knob existed. Override per run with the
+# BG3D_* environment variables below, so a sweep needs no edit of this block.
+STRATOPAUSE_DT_K = 0.0
+STRATOPAUSE_Z0_M = 60e3
+STRATOPAUSE_SIGMA_M = 8e3
+
+# Additional Gaussians, as (amplitude K, z0 m, sigma m).  The stratopause knob above is just
+# the first entry of this list; more are needed because the ERA5/JAWARA pair is wrong in more
+# than one place.  Measured against the CORAL night-mean background at Rio Grande:
+#   * ERA5's raw night-mean lapse rate is 8.8 K/km at 42-44 km and 0.8 K/km at 45-48 km,
+#     against CORAL's smooth 3.6 -> 2.1 K/km.  That kink is IN THE SOURCE -- the 5th-order
+#     blend ramp is C2 and cannot create it, it only decides how much of it is inherited.
+#   * JAWARA is ~8 K COLD at 45 km where ERA5 is ~9 K WARM, so the (40,60) window looked
+#     better there only by error cancellation, not by being more correct.  EVERY blend
+#     window tested is 5-7 K too cold over 38-48 km.
+# Fitting the residual leaves a clean lobe (A 7.8 K, z0 43.5 km, sigma 6.8 km), i.e. the
+# same parametric treatment the stratopause gets.  With both Gaussians the background matches
+# CORAL to 0.47 K RMS over 35-70 km (5.80 -> 0.56 K over 35-50, 1.16 -> 0.30 over 50-65) and
+# N^2 tracks it within a few percent at every level.
+# NB gradient blending (integrating the blended lapse rate) was tested and is WORSE -- it
+# accumulates ERA5's bad lapse rate: -9.6 K at 45 km vs the value blend's -7.0.
+TEMP_GAUSSIANS = []
+
+# --- environment overrides ------------------------------------------------------------
+# Mirrors the PMAP_EXCLUDE / PMAP_DEPENDENCY placeholder pattern of rpmap-jupiter.sh: the
+# CONFIG block above stays the single source of truth for the CASE, while a variant run
+# (e.g. the stratopause sweep) is launched without editing -- and therefore without racing
+# a generation job that another session already has in flight.
+def _env_pair(name, default):
+    """'30e3,50e3' -> (30000.0, 50000.0); unset -> default."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    lo, _, hi = raw.partition(",")
+    return (float(lo), float(hi))
+
+
+OUTDIR = os.environ.get("BG3D_OUTDIR", OUTDIR)
+BLEND_M = _env_pair("BG3D_BLEND_M", BLEND_M)
+BLEND_M_WIND = _env_pair("BG3D_BLEND_M_WIND", BLEND_M_WIND)
+STRATOPAUSE_DT_K = float(os.environ.get("BG3D_STRATOPAUSE_DT_K", STRATOPAUSE_DT_K))
+STRATOPAUSE_Z0_M = float(os.environ.get("BG3D_STRATOPAUSE_Z0_M", STRATOPAUSE_Z0_M))
+STRATOPAUSE_SIGMA_M = float(os.environ.get("BG3D_STRATOPAUSE_SIGMA_M", STRATOPAUSE_SIGMA_M))
+
+# BG3D_GAUSSIANS="A,z0,sigma; A,z0,sigma; ..." replaces TEMP_GAUSSIANS wholesale.
+if os.environ.get("BG3D_GAUSSIANS"):
+    TEMP_GAUSSIANS = [tuple(float(x) for x in g.split(","))
+                      for g in os.environ["BG3D_GAUSSIANS"].split(";") if g.strip()]
+# the single-knob form stays the FIRST entry, so earlier variants reproduce exactly
+if STRATOPAUSE_DT_K != 0.0:
+    TEMP_GAUSSIANS = [(STRATOPAUSE_DT_K, STRATOPAUSE_Z0_M, STRATOPAUSE_SIGMA_M)] + TEMP_GAUSSIANS
+print(f"[cfg] BLEND_M {BLEND_M[0]/1e3:.0f}-{BLEND_M[1]/1e3:.0f} km, "
+      f"BLEND_M_WIND {(BLEND_M_WIND or BLEND_M)[0]/1e3:.0f}-{(BLEND_M_WIND or BLEND_M)[1]/1e3:.0f} km, "
+      f"T-Gaussians " + (", ".join(f"+{a:.1f}K@{z/1e3:.1f}km/s{g/1e3:.1f}"
+                                  for a, z, g in TEMP_GAUSSIANS) or "none"), flush=True)
+print(f"[cfg] OUTDIR {OUTDIR}", flush=True)
 
 # "adjust_theta" (default) | "adjust_wind" | "none"  -- see module docstring.
 BALANCE_MODE = "adjust_theta"
@@ -132,7 +253,9 @@ TW_TOP_TAPER_M = (70000.0, 85000.0)
 # weight is exactly 0 above BLEND_M[1]=60 km, so nothing of that clamp survives; JAWARA
 # carries 60-128 km on its own (cutout valid to 139.6 km).
 WORK_DZ = 100.0
-WORK_ZTOP = 128000.0
+WORK_ZTOP = 128000.0   # unchanged on purpose: must SPAN the run's zcr, and
+                       # 128 km leaves margin above the new 120 km model top (JAWARA is
+                       # valid to 139.6 km, so the extra 8 km costs nothing but safety).
 
 G, RD, CP, P0 = 9.80616, 287.05, 1004.0, 1.0e5
 KAPPA = RD / CP
@@ -446,6 +569,28 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     t_j = source_to_work(jaw, hi_j, "t", tstamp, z_work, shape)
     t_blend = (1 - w_t) * t_e + w_t * t_j
     del t_e, t_j
+
+    # Parametric stratopause sharpening -- see the CONFIG block. Applied HERE, i.e. after
+    # the ERA5->JAWARA blend but BEFORE hydrostatic_columns / balance_adjust_*, so exner,
+    # density and the thermal-wind correction are all built from the modified temperature
+    # and stay mutually consistent. Adding it afterwards would leave a geostrophic
+    # imbalance that radiates as spurious transients in the first simulated hour.
+    if TEMP_GAUSSIANS:
+        dt_corr = np.zeros_like(z_work)
+        for amp, z0, sig in TEMP_GAUSSIANS:
+            dt_corr = dt_corr + amp * np.exp(-(((z_work - z0) / sig) ** 2))
+        dt_corr = dt_corr.astype(np.float32)
+        t_blend += dt_corr  # broadcasts over (nx, ny, nz_work)
+        if n == 0:
+            k_pk = int(np.argmax(np.abs(dt_corr)))
+            print(
+                f"      temperature correction: "
+                + " + ".join(f"{a:+.2f} K @ {z/1e3:.1f} km (sigma {g/1e3:.1f})"
+                             for a, z, g in TEMP_GAUSSIANS)
+                + f"  -> peak {dt_corr[k_pk]:+.2f} K at {z_work[k_pk]/1e3:.1f} km, "
+                f"{dt_corr[np.searchsorted(z_work, 25e3)]:.3f} K at 25 km",
+                flush=True,
+            )
 
     ue = source_to_work(era, hi_e, "u", tstamp, z_work, shape)
     uj = source_to_work(jaw, hi_j, "u", tstamp, z_work, shape)

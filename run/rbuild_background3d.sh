@@ -29,9 +29,34 @@ RANGE=${1:-}
 
 mkdir -p "$LOGDIR"
 
+# Optional overrides, forwarded into the job so a VARIANT set can be generated without
+# editing the CONFIG block in build_background_3d.py -- which matters when another session
+# already has a generation job in flight against that same file.
+#   BG3D_OUTDIR             output directory (default: the script's OUTDIR)
+#   BG3D_STRATOPAUSE_DT_K   Gaussian stratopause sharpening amplitude, K (default 0 = off)
+#   BG3D_STRATOPAUSE_Z0_M / _SIGMA_M   its centre and width (defaults 60e3 / 8e3)
+#   BG3D_DEPENDENCY=<jobid[:jobid...]>  --dependency=afterok:...; use it to serialise
+#                           generations -- two of these saturate the same Lustre bandwidth
+#                           and each already writes 23 GB per file.
+#   BG3D_JOBSUFFIX          appended to the job name, to tell concurrent variants apart
+ENV_EXPORTS=""
+for v in BG3D_OUTDIR BG3D_BLEND_M BG3D_BLEND_M_WIND \
+         BG3D_STRATOPAUSE_DT_K BG3D_STRATOPAUSE_Z0_M BG3D_STRATOPAUSE_SIGMA_M; do
+    if [ -n "${!v:-}" ]; then
+        ENV_EXPORTS="${ENV_EXPORTS}export $v='${!v}'"$'\n'
+        echo "  $v=${!v}"
+    fi
+done
+SB_DEPENDENCY=""
+if [ -n "${BG3D_DEPENDENCY:-}" ]; then
+    SB_DEPENDENCY="#SBATCH --dependency=afterok:${BG3D_DEPENDENCY}"
+    echo "  waiting for job(s) ${BG3D_DEPENDENCY}"
+fi
+
 sbatch <<EOF
 #!/bin/bash
-#SBATCH --job-name=bg3d_${RANGE:-all}
+#SBATCH --job-name=bg3d_${RANGE:-all}${BG3D_JOBSUFFIX:-}
+$SB_DEPENDENCY
 #SBATCH --partition=$SB_PARTITION
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -45,5 +70,6 @@ sbatch <<EOF
 set -e
 $SB_MODULES
 cd $SRC
+$ENV_EXPORTS
 $VENV/bin/python build_background_3d.py $RANGE
 EOF

@@ -38,12 +38,16 @@ from matplotlib.colors import Normalize
 
 from cmcrameri import cm
 
-plt.style.use("/work/bd0620/b309199/mapy/src/latex_default.mplstyle")
+# site detection: JUPITER (JSC) vs Levante (DKRZ)
+ON_JUPITER = Path("/e/project1/gwturb").is_dir()
+_WORK = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
+MODEL_ROOT = Path("/e/scratch/gwturb/binder5") if ON_JUPITER else Path("/scratch/b/b309199")
+
+plt.style.use(str(_WORK / "mapy/src/latex_default.mplstyle"))
 
 MODEL_SIM = "darwin_240718_400m_r1"
-MODEL_ROOT = Path("/scratch/b/b309199")
-OBS_FILE = Path("/work/bd0620/b309199/mapy/data/coral/20240718-2136_T2Z900.nc")
-OUTPUT_DIR = Path("/work/bd0620/b309199/mapy/data/figures")
+OBS_FILE = _WORK / "mapy/data/coral/20240718-2136_T2Z900.nc"
+OUTPUT_DIR = _WORK / "mapy/data/figures"
 
 # One figure per entry. lidar_xy = fixed (x, y) column, or None to auto-pick the best-matching column:
 # a persistent warm phase in search_zband carrying a fast (~3-5 min) oscillation (see find_lidar_column).
@@ -539,14 +543,32 @@ def build_figure(cube_index, lidar_xy, model_label):
 
 
 def main():
-    # usage: lidar_obs_model_compare.py [SIM] [raw|matched]
+    # usage: lidar_obs_model_compare.py [SIM] [raw|matched] [--cube N] [--xy X,Y] [--tag NAME]
     #   raw     -> analyse the model on its native cube grid (no lidar smoothing) -> full amplitude
     #   matched -> smooth/regrid the model to CORAL's 2 min / 900 m resolution (default; obs-comparable)
-    global MODEL_SIM, MATCH_LIDAR_SAMPLING
-    if len(sys.argv) > 1:
+    #   --cube  -> restrict to one cube; --xy pins the virtual-lidar column (else CASES/auto-pick);
+    #   --tag   -> extra suffix on the output filename, to keep several locations side by side
+    global MODEL_SIM, MATCH_LIDAR_SAMPLING, CASES
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("--"):
         MODEL_SIM = sys.argv[1]
     if len(sys.argv) > 2 and sys.argv[2].lower() in ("raw", "native", "unmatched"):
         MATCH_LIDAR_SAMPLING = False
+    only_cube = xy = tag = None
+    for a in sys.argv[1:]:
+        if a.startswith("--cube="):
+            only_cube = int(a.split("=", 1)[1])
+        elif a.startswith("--xy="):
+            xy = tuple(float(v) for v in a.split("=", 1)[1].split(","))
+        elif a.startswith("--tag="):
+            tag = a.split("=", 1)[1]
+    if only_cube is not None:
+        CASES = tuple(c for c in CASES if c["cube"] == only_cube)
+        if not CASES:
+            raise SystemExit(f"--cube={only_cube}: no such case")
+    if xy is not None:
+        CASES = tuple({**c, "lidar_xy": xy} for c in CASES)
+    if tag is not None:
+        CASES = tuple({**c, "out": c["out"].replace(".png", f"_{tag}.png")} for c in CASES)
     mode = "raw" if not MATCH_LIDAR_SAMPLING else "matched"
     print(f"model sim: {MODEL_SIM}  |  model analysis: {mode} "
           f"({'native cube grid' if mode == 'raw' else 'smoothed to CORAL 2 min/900 m'})")

@@ -979,7 +979,9 @@ def render_frame(state, time_index):
 
     left_axes_w = (FIG_WIDTH - AXES_MARGIN_IN) / (1.0 + RIGHT_WIDTH_RATIO)
     fig_height = left_axes_w * (1.0 + PROFILE_HEIGHT_RATIO) + CBAR_HEADROOM_IN
-    fig = plt.figure(figsize=(FIG_WIDTH, fig_height), layout="constrained")
+    figsize = plt_helper.macro_block_figsize(FIG_WIDTH, fig_height,
+                                             plt.rcParams["figure.dpi"])
+    fig = plt.figure(figsize=figsize, layout="constrained")
     outer = fig.add_gridspec(2, 1, height_ratios=[PROFILE_HEIGHT_RATIO, 1.0])
     fig.get_layout_engine().set(w_pad=1.5 / 72.0, wspace=0.0)
     n_top = 5 if PROFILE_TRACK_FIELD == "l2seg" else 4

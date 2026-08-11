@@ -31,7 +31,7 @@ LOGDIR=$MAPY_ROOT/plot_logs
 # -----------------------------------------------------------------------------
 
 if [ "$#" -lt 2 ]; then
-    echo "Usage: $0 VAR SIMULATION [notest] [ZKM]" >&2
+    echo "Usage: $0 VAR SIMULATION [notest] [ZKM] [--xlid=KM|cubeN]" >&2
     exit 1
 fi
 VAR=$1
@@ -40,6 +40,10 @@ NOTEST=${3:-}
 ZKM=${4:-}
 ZKM_ARG=""
 if [ -n "$ZKM" ]; then ZKM_ARG="--zkm=$ZKM"; fi
+# anything after ZKM is handed to pmap_slc_lid.py untouched (e.g. --xlid=cube1 puts the
+# virtual lidar at the centre of cube_1.nc — CORAL, for runs in the old projection frame)
+shift $(( $# < 4 ? $# : 4 ))
+EXTRA_ARGS="$*"
 
 mkdir -p "$LOGDIR"
 
@@ -59,5 +63,5 @@ sbatch <<EOF
 set -e
 $SB_MODULES
 cd $MAPY_SRC
-$PLOT_VENV/bin/python pmap_slc_lid.py $VAR $SIM $NOTEST $ZKM_ARG
+$PLOT_VENV/bin/python pmap_slc_lid.py $VAR $SIM $NOTEST $ZKM_ARG $EXTRA_ARGS
 EOF

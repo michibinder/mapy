@@ -28,12 +28,21 @@ Maps carry sparse barbs, many thin smoothed isobars (p = p00*exner^(cp/Rd), the
 geopotential analog on z surfaces), terrain coastline, and dashed section-location
 lines. Panels b, d, f share the T' colormap/scale (variant w recolors d+f only).
 
-    /home/b/b309199/venvs/post-venv/bin/python dyn_overview.py SIM [notest] [w|t]
+    post-venv python dyn_overview.py SIM [notest] [w|t] [wind|tprime]
+(paths are site-aware: ON_JUPITER switches RUNDIR/OUTBASE between JSC and Levante.)
 
-Output: mapy/data/pmap-animations/<SIM>_dyn_<var>/ + dyn_<var>_<SIM>.mp4
+Output: mapy/data/pmap-animations/<SIM>_dyn_<variant>_<mode>/ + dyn_<variant>_<SIM>.mp4
 (mp4 via plt_helper.create_animation / imageio -- no bare ffmpeg on the nodes).
-Submit with rdyn_pmap.sh SIM [notest] [w|t]. T0_UTC must match the run (20:00 UTC
-for the darwin_240718_era5 family).
+CAUTION: in full ("notest") mode the output directory's PNGs are DELETED first, and the
+mp4 name does not carry the mode -- archive an existing animation before re-rendering a
+run whose scratch data has already been overwritten.
+Submit with rdyn_pmap.sh SIM [notest] [w|t].
+
+The UTC clock comes from the RUN ITSELF: sim_reftime() reads `reftime` from the config
+snapshot in the run directory (PMAP stamps the same value into the output time units).
+There is no jobname-based fallback -- a run whose yml set no `reftime` simply shows PMAP's
+2020-01-01 default. `sponge_params()` understands both absorber schemas (new real_cases
+`xbnd_nwidth`*dx / `top_depth`, and the old `widthx`/`depth`).
 """
 import glob
 import os
@@ -59,7 +68,8 @@ import plt_helper
 
 plt.style.use(Path(__file__).with_name("latex_default.mplstyle"))
 
-T0_UTC = "2024-07-18T20:00"
+T0_UTC = "2020-01-01T00:00"  # PMAP's reftime default; overridden per run in main()
+                             # from the config snapshot (set `reftime` in the run yml)
 Z_TOP_MAP = 60000.0
 Z_MID_MAP = 40000.0
 Z_LOW_MAP = 5000.0
@@ -77,7 +87,14 @@ PRESSURE_SMOOTH_CELLS = 6.0
 U_SMOOTH_CELLS = (6.0, 10.0)
 ISENTROPES = np.array([275, 285, 295, 305, 315, 330, 350, 375, 400, 430, 470, 520,
                        580, 650, 730, 830, 950, 1100, 1300, 1550, 1900, 2400, 3100,
-                       4100, 5500, 7300, 9500])
+                       4100, 5500, 7300, 9500, 12000, 15500, 20000, 26000, 33000,
+                       42000, 54000, 69000])
+ISENTROPE_LABEL_X = 0.09     # axes fraction: label column, inset from the left spine
+ISENTROPE_LABEL_ZMAX = 0.88  # axes fraction: label ceiling, below the panel title box
+# The list is quasi-geometric (ratio ~1.28), which keeps the isentrope spacing in
+# panel (a) roughly uniform in z; theta grows to ~7e4 K at the 120 km model top, so
+# the list must run that far or the contours stop dead around 90 km (the old 9500 K
+# ceiling). Extend it if a run's lid goes higher.
 SPONGE_COLOR = "black"
 SPONGE_LW = 1.0
 SPONGE_LS = (0, (1, 1.4))
@@ -88,6 +105,8 @@ GW_HP_CUTOFF_M = 500e3
 TPRIME_LOW_FACTOR = 4.0
 NPROC = int(os.environ.get("DYN_NPROC", "32"))
 FPS = 12
+FIG_DPI = 110
+FIG_SIZE_IN = (12.6, 11.0)  # rounded up to whole macro blocks at render time -> 1392x1216
 
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
 RUNDIR = "/e/scratch/gwturb/binder5" if ON_JUPITER else "/scratch/b/b309199"
@@ -189,6 +208,33 @@ def gw_field(ds, it, sel_dim, sel_idx, variant, dh_m):
     return t - bg
 
 
+def isentrope_label_points(th_xz, x, zk, every=4):
+    """Manual clabel anchors for panel (a): put every `every`-th isentrope's label on a
+    vertical line inset from the left spine, at the altitude where the local theta
+    profile there crosses that level. Returns (levels, points) for ax.clabel(manual=...),
+    which labels the contour nearest each point among the levels passed.
+
+    Automatic placement dropped labels on the left spine, where they were clipped, and
+    -- once ISENTROPES was extended to the 120 km lid -- on top of the panel title box.
+    The anchor column sits upwind of the wave field, so the crossing altitude is a clean
+    match for the intended contour. Levels that stay inside the title band, or that the
+    column never crosses, are simply left unlabelled; the contours are still drawn."""
+    ix = int(np.argmin(np.abs(x - (x[0] + ISENTROPE_LABEL_X * (x[-1] - x[0])))))
+    prof = np.maximum.accumulate(np.nan_to_num(th_xz[ix, :], nan=0.0))  # interp needs increasing xp
+    xl = float(x[ix])
+    zmax = zk[0] + ISENTROPE_LABEL_ZMAX * (zk[-1] - zk[0])
+    levels, pts = [], []
+    for lev in ISENTROPES[::every]:
+        if not prof[0] <= lev <= prof[-1]:
+            continue
+        zl = float(np.interp(lev, prof, zk))
+        if zl > zmax:
+            continue
+        levels.append(lev)
+        pts.append((xl, zl))
+    return levels, pts
+
+
 def lidar_curtain(sim):
     """CORAL-column T'(t, z): profiles on a uniform z grid, Butterworth vertical
     low-pass (cutoff LIDAR_CUTOFF_M) as background, perturbation = full - background."""
@@ -205,7 +251,8 @@ def lidar_curtain(sim):
     times = dsx.time.values
     dsx.close()
 
-    zu = np.arange(0.0, 90000.0 + LIDAR_DZ_M / 2, LIDAR_DZ_M)
+    # up to the model top, so panel c spans the same altitudes as the sections a/b
+    zu = np.arange(0.0, float(dsx.z.values[-1]) + LIDAR_DZ_M / 2, LIDAR_DZ_M)
     b, a = scipy.signal.butter(5, 2.0 * LIDAR_DZ_M / LIDAR_CUTOFF_M)
     tp = np.full((len(times), len(zu)), np.nan)
     for i in range(len(times)):
@@ -217,6 +264,20 @@ def lidar_curtain(sim):
     return times, zu, tp
 
 
+def sim_reftime(sim):
+    """UTC of model_time 0 from the run's config snapshot (`reftime`, the same value
+    PMAP stamps into the output time units). None if the yml predates the entry."""
+    for f in sorted(glob.glob(f"{RUNDIR}/{sim}/*.yml")):
+        try:
+            c = yaml.safe_load(open(f))
+        except Exception:
+            continue
+        if isinstance(c, dict) and "reftime" in c:
+            # np.datetime64 wants naive ISO8601 with "T"; reftime is UTC by convention
+            return str(c["reftime"]).strip().replace("Z", "").replace("+00:00", "").replace(" ", "T")
+    return None
+
+
 def sponge_params(sim):
     """Absorber widths [m] from the run's config snapshot (any yml in the run dir)."""
     for f in sorted(glob.glob(f"{RUNDIR}/{sim}/*.yml")):
@@ -226,6 +287,12 @@ def sponge_params(sim):
             continue
         if isinstance(c, dict) and "absorber" in c:
             a = c["absorber"]
+            if "xbnd_nwidth" in a or "top_depth" in a:  # real_cases schema: width in cells
+                dx = (float(c["xmax"]) - float(c["xmin"])) / (int(c["nx"]) - 1)
+                dy = (float(c["ymax"]) - float(c["ymin"])) / (int(c["ny"]) - 1)
+                return {"wx": float(a.get("xbnd_nwidth", 0)) * dx,
+                        "wy": float(a.get("ybnd_nwidth", 0)) * dy,
+                        "wtop": float(a.get("top_depth", 0.0))}
             return {"wx": float(a.get("widthx", 0.0)), "wy": float(a.get("widthy", 0.0)),
                     "wtop": float(a.get("depth", 0.0))}
     return {"wx": 0.0, "wy": 0.0, "wtop": 0.0}
@@ -324,7 +391,8 @@ def render_frame(args):
     gw_clim = W_CLIM if variant == "w" else T_CLIM
     gw_lab = r"$w$ / m$\,$s$^{-1}$" if variant == "w" else r"$T'$ / K"
 
-    fig = plt.figure(figsize=(12.6, 11.0), constrained_layout=True)
+    fig = plt.figure(figsize=plt_helper.macro_block_figsize(*FIG_SIZE_IN, FIG_DPI),
+                     constrained_layout=True)
     fig.get_layout_engine().set(w_pad=0.01, h_pad=0.01, wspace=0.01, hspace=0.01)
     gs = fig.add_gridspec(5, 3, height_ratios=[1.15, 1.0, 0.012, 1.0, 0.06])
     ax_a = fig.add_subplot(gs[0, 0])
@@ -351,7 +419,9 @@ def render_frame(args):
     ax_a.pcolormesh(x, zk, gw_xz.T, cmap=gw_cmap, vmin=-gw_clim, vmax=gw_clim, rasterized=True)
     th_xz = dsy.theta_total.isel(time=it, y=jy).values
     cs_th = ax_a.contour(x, zk, th_xz.T, levels=ISENTROPES, colors="dimgray", linewidths=0.35)
-    ax_a.clabel(cs_th, ISENTROPES[::4], fontsize=6, fmt="%g K")
+    lab_lev, lab_pts = isentrope_label_points(th_xz, x, zk)
+    if lab_pts:
+        ax_a.clabel(cs_th, lab_lev, manual=lab_pts, fontsize=6, fmt="%g K")
     zda = dsy.zcr.isel(y=jy)
     if "time" in zda.dims:
         zda = zda.isel(time=1)
@@ -394,6 +464,7 @@ def render_frame(args):
     pc_c = ax_c.pcolormesh(th_h, np.array(cur_z) / 1e3, np.array(cur_tp).T, cmap=tp_cmap,
                            vmin=-T_CLIM, vmax=T_CLIM, rasterized=True)
     ax_c.axvline(tval / 3600.0, color="black", lw=1.2)
+    ax_c.set_ylim(float(zk[0]), float(zk[-1]))   # same altitude range as panels a and b
     utc = np.datetime64(T0_UTC) + np.timedelta64(int(tval), "s")
     ax_c.text(XLBL, YPP, rf"CORAL $T'_{{\mathrm{{BWF\,{LIDAR_CUTOFF_M/1e3:.0f}\,km}}}}$  |  "
               f"{str(utc)[11:16]} UTC", transform=ax_c.transAxes, ha="left", bbox=BOX_RND)
@@ -455,14 +526,19 @@ def render_frame(args):
                  label=r"$|\mathbf{v}_h|$ (40, 60 km) / m$\,$s$^{-1}$")
     fig.colorbar(pc_c, cax=cax_tp, orientation="horizontal", label=r"$T'$ / K", extend="both")
 
-    fig.savefig(f"{outdir}/frame_{it:04d}.png", dpi=110)
+    fig.savefig(f"{outdir}/frame_{it:04d}.png", dpi=FIG_DPI)
     plt.close(fig)
     dsz.close(); dsy.close(); dsx.close()
     return it
 
 
 def main():
+    global T0_UTC
     sim = sys.argv[1]
+    t0 = sim_reftime(sim)
+    if t0 is not None:
+        T0_UTC = t0
+    print(f"[i] T0 (UTC of model_time 0): {T0_UTC}", flush=True)
     full = "notest" in sys.argv[2:]
     variant = "w" if "w" in [a for a in sys.argv[2:] if a in ("w", "t")] else "t"
     mode = "tprime" if "tprime" in sys.argv[2:] else "wind"
