@@ -1,31 +1,3 @@
-"""Build a PMAP orography file for the large nested (sam) domain.
-
-Script counterpart of dem_patagonia.ipynb for the ERA5-driven nest: reads the GLO-90
-mosaic (download_copdem.py), projects every DEM pixel into the model's Lambert grid
-(same projection as all darwin/patagonia topos), coarsens per cell, tapers the terrain to
-zero inside the lateral absorber band (5th-order polynomial, as in the notebook), and
-applies the 2*dx Gaussian differentiability filter. Output: `orog` with dims (x, y) and
-PMAP-local km coords, ready for pmap.geometry.orography.from_file.
-
-The coarsening is a CLI argument, and the two write to DIFFERENT files:
-    (default)  block-max  -> sam_4000m_1100x900_fullorog.nc   (as every existing topo)
-    "mean"     block-mean -> sam_4000m_1100x900_meanorog.nc
-
-Block-max is an ENVELOPE orography -- the coarse-GCM trick for standing in for missing
-sub-grid drag. At 4 km, with drag_law + z0 already active, it double-counts and over-forces
-the mountain wave: measured on the Patagonian Andes, after the same 2*dx Gaussian, it makes
-ridge cells +33% taller (1296 -> 1718 m) and raises the terrain amplitude by 1/0.76..1/0.86
-across the wave-forcing lambda_x bands. In the 2018-06-16/17 CORAL comparison that pushes
-every run to saturation at 36-44 km where the measurement sits at 0.58-0.80, so the wave
-breaks ~12 km too low, collapses its own duct by ~50 m/s at 44-52 km, and arrives at the
-observed 56 km peak with half the amplitude. Scaling the amplitudes by the measured terrain
-ratio (~0.80) lands the modelled saturation profile almost exactly on CORAL's.
-
-Site-aware (BASE switches between Levante and JUPITER), so the same file runs on both:
-    .../venvs/post-venv/bin/python build_topo_nest.py [mean]
-On JUPITER the mosaic must be pulled first with transfer_era5_jawara_levante_to_jupiter.sh.
-"""
-
 import sys
 from pathlib import Path
 
@@ -53,17 +25,14 @@ CONFIG = {
     "taper_width_km": 50.0,
     "smooth_cutoff_dx": 2.0,
     "chunk_rows": 1000,
-    # separate output per coarsening, so the provenance of earlier runs stays intact
     "out": str(BASE / "mapy/data/pmap-topos/sam_4000m_1100x900_fullorog.nc"),
     "out_mean": str(BASE / "mapy/data/pmap-topos/sam_4000m_1100x900_meanorog.nc"),
-    # the roughness-length file is DERIVED from the orography (the land mask is orog > 1 m),
-    # so a new orography needs its own; same recipe and same 0.5 m as sam_z0_1100x900_z05.nc,
-    # which keeps z0 fixed and the orography the single variable under test
     "out_z0": str(BASE / "mapy/data/pmap-topos/sam_z0_1100x900_z05.nc"),
     "out_z0_mean": str(BASE / "mapy/data/pmap-topos/sam_z0_1100x900_meanorog_z05.nc"),
+    "z0_comment": "effective roughness for rugged Andean terrain / unresolved orographic drag",
 }
 
-Z0_LAND = 0.5             # as sam_z0_1100x900_z05.nc / darwin_0800m_z0_1020x764_z05.nc
+Z0_LAND = 0.5
 Z0_SEA = 2.0e-4
 Z0_OROG_THRESHOLD_M = 1.0
 
@@ -158,61 +127,66 @@ def taper_profile(n, dx_km, inset_km, width_km):
     return prof
 
 
-def main():
-    cfg = CONFIG
-    how = "mean" if "mean" in [a.lower() for a in sys.argv[1:]] else "max"
-    out_path = cfg["out_mean"] if how == "mean" else cfg["out"]
-    print(f"[cfg ] coarsening = block-{how}  ->  {out_path}")
-    if not Path(cfg["mosaic"]).exists():
-        raise SystemExit(f"missing DEM mosaic {cfg['mosaic']}\n"
-                         "  on JUPITER: run transfer_era5_jawara_levante_to_jupiter.sh first")
+def smooth_gaussian(z, cutoff_dx):
+    """2*dx-style Gaussian differentiability filter with the given cutoff in grid spacings."""
+    return scipy.ndimage.gaussian_filter(z, cutoff_dx / (2.0 * np.sqrt(2.0 * np.log(2.0))))
+
+
+def write_orog_and_z0(cfg, z, orog_path, z0_path, coarsen):
+    """Write the orography file and the derived roughness-length file for the grid in cfg."""
     dx_km = cfg["dx"] / 1000.0
-    z = bin_from_mosaic(cfg, how)
-
-    if cfg["taper_inset_km"] is not None:
-        mod_x = taper_profile(cfg["nx"], dx_km, cfg["taper_inset_km"], cfg["taper_width_km"])
-        mod_y = taper_profile(cfg["ny"], dx_km, cfg["taper_inset_km"], cfg["taper_width_km"])
-        z = z * mod_x[:, None] * mod_y[None, :]
-
-    sigma = cfg["smooth_cutoff_dx"] / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-    z = scipy.ndimage.gaussian_filter(z, sigma)
-
     x_local = (np.arange(cfg["nx"]) - (cfg["nx"] - 1) / 2.0) * dx_km
     y_local = (np.arange(cfg["ny"]) - (cfg["ny"] - 1) / 2.0) * dx_km
-    ds = xr.Dataset(
+    center = {"center_x_m": cfg["center_xy_m"][0], "center_y_m": cfg["center_xy_m"][1]}
+    xr.Dataset(
         {"orog": (("x", "y"), z.astype(np.float64))},
         coords={"x": x_local, "y": y_local},
         attrs={
             "proj4": cfg["proj4"],
-            "center_x_m": cfg["center_xy_m"][0],
-            "center_y_m": cfg["center_xy_m"][1],
+            **center,
             "dx_m": cfg["dx"],
             "source": cfg["mosaic"],
-            "coarsen": f"block-{how}",
-            "taper_inset_km": str(cfg["taper_inset_km"]),
+            "coarsen": f"block-{coarsen}",
+            "taper_inset_km": str(cfg.get("taper_inset_km")),
             "smoothing": f"gaussian, cutoff {cfg['smooth_cutoff_dx']}*dx",
         },
-    )
-    ds.to_netcdf(out_path)
+    ).to_netcdf(orog_path)
     ridge = z > 1000.0
-    print(f"[out ] {out_path}  orog {z.shape}, max {z.max():.0f} m, "
-          f"mean over cells >1000 m {z[ridge].mean():.0f} m ({ridge.sum()} cells)")
+    print(f"[out ] {orog_path}  orog {z.shape}, max {z.max():.0f} m, "
+          f"mean over cells >1000 m {z[ridge].mean() if ridge.any() else 0:.0f} m ({ridge.sum()} cells)")
 
-    z0_path = cfg["out_z0_mean"] if how == "mean" else cfg["out_z0"]
     z0 = np.where(z > Z0_OROG_THRESHOLD_M, Z0_LAND, Z0_SEA)
     xr.Dataset(
         {"z0": (("x", "y"), z0.astype(np.float64))},
         coords={"x": x_local, "y": y_local},
         attrs={"proj4": cfg["proj4"],
-               "center_x_m": cfg["center_xy_m"][0],
-               "center_y_m": cfg["center_xy_m"][1],
+               **center,
                "dx_m": cfg["dx"],
                "note": (f"roughness length: land (orog>{Z0_OROG_THRESHOLD_M:g}m) {Z0_LAND} m "
-                        f"(effective roughness for rugged Andean terrain / unresolved "
-                        f"orographic drag), sea {Z0_SEA}; from {Path(out_path).name}")},
+                        f"({cfg['z0_comment']}), sea {Z0_SEA}; from {Path(orog_path).name}")},
     ).to_netcdf(z0_path)
     print(f"[out ] {z0_path}  z0 land {Z0_LAND} m / sea {Z0_SEA} m "
           f"({100.0 * (z0 > Z0_SEA).mean():.2f}% land)")
+
+
+def main():
+    """Build the sam orography and z0 file; optional CLI argument 'mean' switches to block-mean."""
+    cfg = CONFIG
+    how = "mean" if "mean" in [a.lower() for a in sys.argv[1:]] else "max"
+    out_path = cfg["out_mean"] if how == "mean" else cfg["out"]
+    z0_path = cfg["out_z0_mean"] if how == "mean" else cfg["out_z0"]
+    print(f"[cfg ] coarsening = block-{how}  ->  {out_path}")
+    if not Path(cfg["mosaic"]).exists():
+        raise SystemExit(f"missing DEM mosaic {cfg['mosaic']}")
+    z = bin_from_mosaic(cfg, how)
+
+    if cfg["taper_inset_km"] is not None:
+        dx_km = cfg["dx"] / 1000.0
+        mod_x = taper_profile(cfg["nx"], dx_km, cfg["taper_inset_km"], cfg["taper_width_km"])
+        mod_y = taper_profile(cfg["ny"], dx_km, cfg["taper_inset_km"], cfg["taper_width_km"])
+        z = z * mod_x[:, None] * mod_y[None, :]
+
+    write_orog_and_z0(cfg, smooth_gaussian(z, cfg["smooth_cutoff_dx"]), out_path, z0_path, how)
 
 
 if __name__ == "__main__":

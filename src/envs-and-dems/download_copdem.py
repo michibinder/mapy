@@ -1,54 +1,40 @@
-"""Download and mosaic Copernicus GLO-90 DEM tiles for a lat/lon box.
-
-Fetches the 1x1 degree tiles from the AWS open-data bucket (no credentials needed),
-caches them in CONFIG['tile_dir'], and merges everything inside CONFIG bounds onto a
-uniform grid of CONFIG['out_res_arcsec'] (3 = native; coarser keeps the merge cheap for
-very large boxes — at a 4-5 km model grid, 9 arcsec ~ 280 m is still >10x oversampled).
-The bucket's tileList.txt (cached once) says which tiles exist; everything else is
-ocean and comes out as 0 m. Tiles poleward of 50 deg have coarser native longitude
-spacing and are resampled onto the common grid by the merge (bilinear).
-
-Rerunning with a different box reuses all cached tiles and only fetches new ones,
-so subsetting/enlarging later is cheap.
-
-    /home/b/b309199/venvs/post-venv/bin/python download_copdem.py
-"""
-
 import os
+import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import rasterio
 from rasterio.enums import Resampling
 from rasterio.merge import merge as rio_merge
 
-import os as _os
-
-if _os.path.isdir("/e/project1/gwturb"):  # JUPITER (JSC)
-    # Nest-region box only (darwin 800 m LB + margin), native 3 arcsec for
-    # block-max quality at 800 m. ~260 tiles, ~1 GB — run on a login node.
-    CONFIG = {
-        "north": -45.0,
-        "south": -58.0,
-        "west": -80.0,
-        "east": -60.0,
-        "out_res_arcsec": 3.0,
-        "tile_dir": "/e/project1/gwturb/binder5/mapy/data/dems/cop90m_tiles",
-        "out_tif": "/e/project1/gwturb/binder5/mapy/data/dems/cop90m_nest800_3s.tif",
-    }
-else:  # Levante (DKRZ)
-    CONFIG = {
-        "north": -33.0,
-        "south": -71.0,
-        "west": -115.0,
-        "east": -20.5,
-        "out_res_arcsec": 9.0,
-        "tile_dir": "/work/bd0620/b309199/mapy/data/dems/cop90m_tiles",
-        "out_tif": "/work/bd0620/b309199/mapy/data/dems/cop90m_sam_33-71S_115-20W_9s.tif",
-    }
-
+ON_JUPITER = Path("/e/project1/gwturb").is_dir()
+BASE = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
+TILE_DIR = f"{BASE}/mapy/data/dems/cop90m_tiles"
+OUT_DIR = f"{BASE}/mapy/data/dems"
 BASE_URL = "https://copernicus-dem-90m.s3.eu-central-1.amazonaws.com"
+
+REGIONS = {
+    "darwin_nest800": {"north": -45.0, "south": -58.0, "west": -80.0, "east": -60.0,
+                       "out_res_arcsec": 3.0, "tile_dir": TILE_DIR,
+                       "out_tif": f"{OUT_DIR}/cop90m_nest800_3s.tif"},
+    "sam": {"north": -33.0, "south": -71.0, "west": -115.0, "east": -20.5,
+            "out_res_arcsec": 9.0, "tile_dir": TILE_DIR,
+            "out_tif": f"{OUT_DIR}/cop90m_sam_33-71S_115-20W_9s.tif"},
+    "janmayen": {"north": 74.0, "south": 67.0, "west": -20.5, "east": -0.5,
+                 "out_res_arcsec": 3.0, "tile_dir": TILE_DIR,
+                 "out_tif": f"{OUT_DIR}/cop90m_janmayen_3s.tif"},
+    "janmayen_bb": {"north": 78.2, "south": 62.9, "west": -38.4, "east": 21.4,
+                    "out_res_arcsec": 9.0, "tile_dir": TILE_DIR,
+                    "out_tif": f"{OUT_DIR}/cop90m_janmayen_bb_9s.tif"},
+    "iceland_bb": {"north": 73.0, "south": 51.0, "west": -45.0, "east": 20.0,
+                   "out_res_arcsec": 9.0, "tile_dir": TILE_DIR,
+                   "out_tif": f"{OUT_DIR}/cop90m_iceland_bb_9s.tif"},
+    "iceland_bb_3s": {"north": 70.0, "south": 53.0, "west": -33.0, "east": 9.0,
+                      "out_res_arcsec": 3.0, "tile_dir": TILE_DIR,
+                      "out_tif": f"{OUT_DIR}/cop90m_iceland_bb_3s.tif"},
+}
 
 
 def tile_name(lat_sw, lon_sw):
@@ -68,7 +54,7 @@ def load_tile_list(cfg):
 
 
 def fetch_tiles(cfg):
-    """Download all existing tiles intersecting the CONFIG box; return local tif paths."""
+    """Download all existing tiles intersecting the region box; return local tif paths."""
     os.makedirs(cfg["tile_dir"], exist_ok=True)
     existing = load_tile_list(cfg)
     tifs = []
@@ -101,7 +87,7 @@ def fetch_tiles(cfg):
 
 
 def build_mosaic(tifs, cfg):
-    """Merge the tiles onto a uniform out_res_arcsec grid over the CONFIG bounds."""
+    """Merge the tiles onto a uniform out_res_arcsec grid over the region bounds."""
     res = cfg["out_res_arcsec"] / 3600.0
     srcs = [rasterio.open(t) for t in tifs]
     bounds = (cfg["west"], cfg["south"], cfg["east"], cfg["north"])
@@ -128,10 +114,14 @@ def build_mosaic(tifs, cfg):
 
 
 def main():
-    tifs = fetch_tiles(CONFIG)
+    """Download the tiles of the region named on the command line and merge them into one GeoTIFF."""
+    if len(sys.argv) != 2 or sys.argv[1] not in REGIONS:
+        raise SystemExit(f"usage: download_copdem.py REGION\nregions: {', '.join(REGIONS)}")
+    cfg = REGIONS[sys.argv[1]]
+    tifs = fetch_tiles(cfg)
     if not tifs:
         raise SystemExit("no land tiles in the requested box")
-    build_mosaic(tifs, CONFIG)
+    build_mosaic(tifs, cfg)
 
 
 if __name__ == "__main__":
