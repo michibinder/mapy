@@ -1,4 +1,4 @@
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.colors import LinearSegmentedColormap, to_rgb
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -73,23 +73,21 @@ def get_spectral_white_cmap():
     cmap = LinearSegmentedColormap.from_list('spectral_white', colors, N=n)
     return cmap
     
-def get_vik_white_cmap(white_width=0.14, plateau=0.04, n=256):
-    """Crameri's 'vik' with a truly white center.
+def get_centered_cmap(base, center_color='white', width=0.14, plateau=0.04, n=256, name='centered'):
+    """Colormap `base` with a plateau of `center_color` at its middle, blended back into `base` by a smoothstep over `width`."""
+    x = np.linspace(0, 1, n)
+    colors = base(x)
+    t = np.clip((np.abs(x - 0.5) - plateau / 2) / (width - plateau / 2), 0.0, 1.0)
+    weight = 1.0 - t * t * (3.0 - 2.0 * t)
+    colors[:, :3] = colors[:, :3] * (1.0 - weight[:, None]) + weight[:, None] * np.array(to_rgb(center_color))
+    return LinearSegmentedColormap.from_list(name, colors, N=n)
 
-    A pure-white plateau of half-width `plateau`/2 sits at the middle; outside it the
-    colors blend back into the original vik with a smoothstep over `white_width` from
-    the center (matching the white-plateau style of get_wave_cmap)."""
+
+def get_vik_white_cmap(white_width=0.14, plateau=0.04, n=256):
+    """Crameri's 'vik' with a truly white center (the white-plateau style of get_wave_cmap)."""
     from cmcrameri import cm as crameri_cm
 
-    x = np.linspace(0, 1, n)
-    colors = crameri_cm.vik(x)
-
-    distance = np.abs(x - 0.5)
-    t = np.clip((distance - plateau / 2) / (white_width - plateau / 2), 0.0, 1.0)
-    white_weight = 1.0 - t * t * (3.0 - 2.0 * t)  # smoothstep: 1 at center -> 0 at white_width
-    colors[:, :3] = colors[:, :3] * (1.0 - white_weight[:, None]) + white_weight[:, None]
-
-    return LinearSegmentedColormap.from_list('vik_white', colors, N=n)
+    return get_centered_cmap(crameri_cm.vik, 'white', white_width, plateau, n, 'vik_white')
 
 
 def get_greenpurple_cmap():

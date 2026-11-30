@@ -250,6 +250,15 @@ def butter_lowpass(highcut, fs, order=5):
     return b, a
 
 
+def butterworth_lowpass_axes(field, spacing, cutoff, axes=(0, 1), order=5):
+    """Zero-phase Butterworth low-pass (filtfilt) along each of `axes` in turn; `spacing` is one grid
+    step or one per axis, `cutoff` the cutoff wavelength in the same unit."""
+    for axis, step in zip(axes, np.broadcast_to(spacing, len(axes))):
+        b, a = butter_lowpass(1.0 / cutoff, 1.0 / step, order=order)
+        field = signal.filtfilt(b, a, field, axis=axis)
+    return field
+
+
 def butter_highpass(highcut, fs, order=5):
     """
     defines the butterworth filter coefficient based on 

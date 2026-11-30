@@ -17,6 +17,8 @@ import numpy as np
 import xarray as xr
 import scipy
 import pywt
+from scipy.ndimage import uniform_filter1d
+from scipy.interpolate import RegularGridInterpolator
 
 import yaml
 
@@ -35,6 +37,19 @@ pbar_interval = 5 # %
 mother = 'MORLET'
 lag1 = 0.72  # lag-1 autocorrelation for red noise background
 sig_lev = 1
+
+LIVE_WRITE_AGE_S = 600.0
+GRAVITY = 9.80616
+R_DRY = 287.05
+STANDARD_LAPSE_K_M = 0.0065
+TERRAIN_FOLLOWING_TOL_M = 1.0
+PANEL_LABEL_PAD_PT = 8.0
+LIDAR_GRID_TIME_S = 30.0
+LIDAR_GRID_VERT_M = 100.0
+XLBL = 0.04
+YPP = 0.93
+LABEL_BOX_CIRCLE = {"boxstyle": "circle", "lw": 0.67, "facecolor": "white", "edgecolor": "black"}
+LABEL_BOX_ROUND = {"boxstyle": "round", "lw": 0.67, "facecolor": "white", "edgecolor": "black"}
 
 
 def vorticity_xz(u, w, dx, dz):
@@ -212,6 +227,57 @@ def _load_pmap_cfg(fpath):
     cfg["constants"]["Rd_cpd"] = cfg["constants"]["Rd"] / cfg["constants"]["cpd"]
     cfg["constants"]["cap"] = cfg["constants"]["Rd"] / cfg["constants"]["cpd"]
     return cfg
+
+
+def complete_records(path, times):
+    """Indices of the records with a finite time; without the newest one while the file is still being written."""
+    records = np.flatnonzero(np.isfinite(np.asarray(times, dtype=float)))
+    being_written = time.time() - os.path.getmtime(path) < LIVE_WRITE_AGE_S
+    return records[:-1] if being_written and records.size > 1 else records
+
+
+def record_at(times, t):
+    """Index of the record whose time is nearest t, ignoring records without a finite time."""
+    return int(np.nanargmin(np.abs(np.asarray(times, dtype=float) - t)))
+
+
+def is_terrain_following(zcr, z):
+    """True if the physical heights zcr depart from the nominal level heights z by more than TERRAIN_FOLLOWING_TOL_M."""
+    return bool(np.any(np.abs(zcr - z) > TERRAIN_FOLLOWING_TOL_M))
+
+
+def tick_step(span, steps, max_intervals):
+    """Smallest of the ascending steps that splits span into at most max_intervals intervals; the largest if none does."""
+    return next((s for s in steps if span / s <= max_intervals), steps[-1])
+
+
+def obs_resolution(res):
+    """(temporal window [s], vertical window [m]) encoded in a product name like 'T15Z900'."""
+    t_min, _, z_m = res.upper().lstrip("T").partition("Z")
+    return float(t_min) * 60.0, float(z_m)
+
+
+def match_lidar_grid(field, times, z, res_t_s, res_z_m, grid_t_s=LIDAR_GRID_TIME_S, grid_z_m=LIDAR_GRID_VERT_M):
+    """Put a (time, z) field on a regular grid and apply a running mean of res_t_s x res_z_m; returns (field, times, z)."""
+    target_t = np.arange(times[0], times[-1] + 1e-6, grid_t_s)
+    z_lo = np.ceil(z.min() / grid_z_m) * grid_z_m
+    z_hi = np.floor(z.max() / grid_z_m) * grid_z_m
+    target_z = np.arange(z_lo, z_hi + 1e-6, grid_z_m)
+
+    interp = RegularGridInterpolator((times, z), field, bounds_error=False, fill_value=None)
+    grid_t, grid_z = np.meshgrid(target_t, target_z, indexing="ij")
+    grid = interp((grid_t, grid_z))
+
+    n_time = max(1, int(round(res_t_s / grid_t_s)))
+    n_vert = max(1, int(round(res_z_m / grid_z_m)))
+    grid = uniform_filter1d(grid, size=n_time, axis=0, mode="nearest")
+    grid = uniform_filter1d(grid, size=n_vert, axis=1, mode="nearest")
+    return grid, target_t, target_z
+
+
+def pressure_at_height(p, t, z_from, z_to):
+    """Pressure p, given at height z_from with temperature t, reduced hydrostatically to height z_to (standard lapse rate)."""
+    return p * (1.0 + STANDARD_LAPSE_K_M * (z_from - z_to) / t) ** (GRAVITY / (R_DRY * STANDARD_LAPSE_K_M))
 
 
 def _rename_pmap_vars(ds):
@@ -963,6 +1029,21 @@ def major_formatter_lat(x, pos):
     return "%.f°S" % abs(x)
 
 
+def add_panel_label(ax, label, pad_pt=PANEL_LABEL_PAD_PT):
+    """Circled panel letter pad_pt points (one value, or x and y) in from the top-right corner of
+    a 2D or 3D axes."""
+    pad_x, pad_y = np.broadcast_to(pad_pt, 2)
+    ax.annotate(label, xy=(1.0, 1.0), xycoords="axes fraction", xytext=(-pad_x, -pad_y),
+                textcoords="offset points", ha="right", va="top", fontsize=12, fontweight="bold",
+                bbox=LABEL_BOX_CIRCLE, zorder=6)
+
+
+def add_corner_label(ax, text, x=XLBL, y=YPP, weight="bold"):
+    """Round-box descriptive label anchored top-left at axes fraction (x, y) of a 2D or 3D axes."""
+    getattr(ax, "text2D", ax.text)(x, y, text, transform=ax.transAxes, ha="left", va="top",
+                                   weight=weight, bbox=LABEL_BOX_ROUND, zorder=6)
+
+
 MACRO_BLOCK_SIZE = 16
 
 
@@ -1051,6 +1132,15 @@ def show_progress(progress_counter, lock, stime, total_tasks):
                 minus_str = "-" * int((1 - progress) * total_hashtags)
 
                 print(f"[p]  |{hashtag_str}{minus_str}| Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Progress: {progress*100:05.2f}% - Elapsed: {int(elapsed_hrs):02d}:{int(elapsed_min):02d}:{int(elapsed_sec):02d} - ETA: {int(eta_hrs):02d}:{int(eta_min):02d}:{int(eta_sec):02d} (hh:mm:ss)", flush=True)
+
+
+def doubling_scale(lo, hi):
+    """Colour edges and colorbar ticks with doubling bins from ±lo to ±hi (the edges of get_colormap_bins_and_labels), every bin halved by an edge at the arithmetic middle."""
+    edges = np.asarray(get_colormap_bins_and_labels(max_level=hi)[0], dtype=float)
+    ticks = edges[np.abs(edges) >= lo]
+    halves = (ticks[:-1] + ticks[1:]) / 2
+    fine = np.sort(np.concatenate([ticks, halves[np.sign(ticks[:-1]) == np.sign(ticks[1:])]]))
+    return fine, ticks
 
 
 def get_colormap_bins_and_labels(max_level=64,linear=False):
