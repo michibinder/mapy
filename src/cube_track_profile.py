@@ -181,15 +181,6 @@ PROFILE_HEIGHT_RATIO = 1.0
 BOTTOM_GAP_FRAC = 0.015
 PANEL_LABEL_PAD_PT = 12.0
 MIN_DIR_COUNT = 3
-
-
-def _add_panel_label(ax, label):
-    """Circled panel letter at a fixed physical inset from the panel's top-right corner."""
-    ax.annotate(label, xy=(1.0, 1.0), xycoords="axes fraction",
-                xytext=(-PANEL_LABEL_PAD_PT, -PANEL_LABEL_PAD_PT), textcoords="offset points",
-                ha="right", va="top", fontsize=12, fontweight="bold",
-                bbox={"boxstyle": "circle", "facecolor": "white", "edgecolor": "black",
-                      "linewidth": 0.67}, zorder=6)
 DISPLAY_LEVEL_LINE = {"color": "black", "lw": 1.2, "ls": (0, (4, 3))}
 PROFILE_LEGEND_LOC = "lower left"
 FLUX_UW_LINE = {"color": "black", "lw": 1.6, "ls": "-"}
@@ -774,7 +765,7 @@ def _draw_direction_panel(axd, state, time_index, letter="b"):
     axd.xaxis.set_minor_locator(mticker.MultipleLocator(30))
     axd.set_xlabel(r"wind direction / $^\circ$")
     axd.tick_params(labelleft=False)
-    _add_panel_label(axd, letter)
+    plt_helper.add_panel_label(axd, letter, PANEL_LABEL_PAD_PT)
 
 
 def _draw_profile_panel(axp, state, time_index, letter="a"):
@@ -797,7 +788,7 @@ def _draw_profile_panel(axp, state, time_index, letter="a"):
     axp.set_ylim(z_km.min() - 0.4, z_km.max() + 0.4)
     axp.set_xlabel(r"wind speed / m$\,$s$^{-1}$")
     axp.set_ylabel(r"$z$ / km")
-    _add_panel_label(axp, letter)
+    plt_helper.add_panel_label(axp, letter, PANEL_LABEL_PAD_PT)
 
 
 def _draw_pvdist_panel(axf, state, time_index, letter="c"):
@@ -812,7 +803,7 @@ def _draw_pvdist_panel(axf, state, time_index, letter="c"):
     axf.set_xlim(0.0, px)
     axf.set_xlabel("peak-valley distance / km")
     axf.tick_params(labelleft=False)
-    _add_panel_label(axf, letter)
+    plt_helper.add_panel_label(axf, letter, PANEL_LABEL_PAD_PT)
 
 
 def _draw_size_panel(axf, state, time_index, letter="d"):
@@ -833,7 +824,7 @@ def _draw_size_panel(axf, state, time_index, letter="d"):
     axf.set_xlim(0.0, sx)
     axf.set_xlabel("peak-trough dist. / km")
     axf.tick_params(labelleft=False)
-    _add_panel_label(axf, letter)
+    plt_helper.add_panel_label(axf, letter, PANEL_LABEL_PAD_PT)
 
 
 def _draw_count_panel(axc, state, time_index, letter="d"):
@@ -852,7 +843,7 @@ def _draw_count_panel(axc, state, time_index, letter="d"):
     axc.yaxis.set_label_position("right")
     axc.set_ylabel(r"$z$ / km")
     axc.tick_params(labelleft=False, labelright=True)
-    _add_panel_label(axc, letter)
+    plt_helper.add_panel_label(axc, letter, PANEL_LABEL_PAD_PT)
 
 
 def _draw_flux_panel(axf, state, time_index, letter="c"):
@@ -868,7 +859,7 @@ def _draw_flux_panel(axf, state, time_index, letter="c"):
     axf.set_xlim(-fx, fx)
     axf.set_xlabel(r"momentum flux / mPa")
     axf.tick_params(labelleft=False)
-    _add_panel_label(axf, letter)
+    plt_helper.add_panel_label(axf, letter, PANEL_LABEL_PAD_PT)
     handles = [Line2D([], [], label=r"$\bar{\rho}\langle u'w'\rangle$", **FLUX_UW_LINE),
                Line2D([], [], label=r"$\bar{\rho}\langle v'w'\rangle$", **FLUX_VW_LINE)]
     axf.legend(handles=handles, loc="lower left", fontsize=9, framealpha=0.92,
@@ -919,9 +910,9 @@ def _draw_display_map(axl, state, time_index, dx_km, current_x, letter="e"):
     axl.set_ylim(y_km.min(), y_km.max())
     axl.set_xlabel("x / km")
     axl.set_ylabel("y / km")
-    _add_panel_label(axl, letter)
-    ct.add_corner_label(axl, f"$z = {state['display_z_km']:.0f}$ km\n"
-                             f"$t = {ct.format_elapsed_hms(current_x)}$")
+    plt_helper.add_panel_label(axl, letter, PANEL_LABEL_PAD_PT)
+    plt_helper.add_corner_label(axl, f"$z = {state['display_z_km']:.0f}$ km\n"
+                                     f"$t = {ct.format_elapsed_hms(current_x)}$", weight="normal")
     return mesh
 
 
@@ -947,7 +938,7 @@ def _draw_display_series(axr, state, time_index, current_x, letter="f"):
     axr.set_xlabel("model time / hh:mm")
     axr.set_xlim(state["time_axis_limits"])
     axr.set_ylim(0.0, 1.08 * float(state["right_ymax"]))
-    _add_panel_label(axr, letter)
+    plt_helper.add_panel_label(axr, letter, PANEL_LABEL_PAD_PT)
     handles = [Line2D([], [], color=m["color"], lw=1.9, label=_method_legend_label(m))
                for m in METHODS]
     handles += [

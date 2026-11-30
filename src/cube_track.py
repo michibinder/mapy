@@ -316,15 +316,6 @@ def add_panel_label(ax, label, x=XPP, y=YPP):
     )
 
 
-def add_corner_label(ax, text, x=XLBL, y=YPP):
-    ax.text(
-        x, y, text,
-        transform=ax.transAxes, ha="left", va="top",
-        bbox={"boxstyle": "round", "lw": 0.67, "facecolor": "white", "edgecolor": "black"},
-        zorder=6,
-    )
-
-
 def window_center_for_cube(x_vals, y_vals, cube_index):
     override = WINDOW_CENTER_OVERRIDES.get(int(cube_index))
     if override is None:
@@ -715,7 +706,7 @@ def _draw_left_map(axl, state, lev, time_index, dx_km, is_top, is_bottom, curren
     clabel = f"$z = {lev['level_m'] / 1000.0:.0f}$ km"
     if is_top:
         clabel += f"\n$t = {format_elapsed_hms(current_x)}$"
-    add_corner_label(axl, clabel)
+    plt_helper.add_corner_label(axl, clabel, XLBL, YPP, weight="normal")
     if is_top:
         lh = [Line2D([], [], marker="o", ls="none", markerfacecolor="none",
                      markeredgecolor=MARKER_EDGE_COLOR,
@@ -916,7 +907,8 @@ def render_speed_size_figure(state, out_path):
             ax.grid(True, alpha=0.25)
             add_panel_label(ax, letter)
         axl.set_ylabel(r"feature speed / m$\,$s$^{-1}$")
-        add_corner_label(axl, f"$z = {lev['level_m'] / 1000.0:.0f}$ km\n$N = {len(df)}$")
+        plt_helper.add_corner_label(axl, f"$z = {lev['level_m'] / 1000.0:.0f}$ km\n$N = {len(df)}$",
+                                    XLBL, YPP, weight="normal")
         if r == n - 1:
             axl.set_xlabel("feature diameter / km")
             axr.set_xlabel(r"local $|\mathbf{u}_\mathrm{h}|$ / m$\,$s$^{-1}$")

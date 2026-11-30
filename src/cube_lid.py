@@ -28,7 +28,7 @@ import imageio.v2 as imageio
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 from matplotlib.cm import ScalarMappable
-from matplotlib.colors import Normalize, ListedColormap
+from matplotlib.colors import Normalize, ListedColormap, to_rgba
 import numpy as np
 try:
     from vtkmodules.vtkCommonCore import vtkStringArray
@@ -45,9 +45,11 @@ from cmcrameri import cm
 import plt_helper, cmaps
 
 try:
+    from scipy.interpolate import RegularGridInterpolator
     from scipy.ndimage import gaussian_filter
 except Exception:
     gaussian_filter = None
+    RegularGridInterpolator = None
 
 pv.global_theme.allow_empty_mesh = True
 pv.OFF_SCREEN = True
@@ -82,11 +84,12 @@ STRIDE = (1, 1, 1)
 # hand-tuning (cube 0 ~ CORAL centre (-10200, -62200); cube 1 = Mount Darwin centre
 # (113800, 35800)). Set AUTO_CENTER_ON_CUBE = False to pin the manual value below instead.
 AUTO_CENTER_ON_CUBE = True
-# Per-SIMULATION, per-cube override of the zoom-window centre (cube coords, m). When the loaded
-# simulation and cube index are listed here the 20x20 km animation window is placed at this (x, y)
-# instead of the cube centre, clamped to keep the box inside the cube. Keyed by simulation name so
-# values tuned for one run (coordinate frame!) never leak onto another — e.g. the sam-frame 800 m
-# nest cubes auto-centre correctly without any entry.
+WINDOW_CENTER = None
+# Per-SIMULATION, per-cube settings: each entry replaces the module settings of the same name (any of
+# CUBE_OVERRIDE_SETTINGS) for that cube only. Keyed by simulation name so values tuned for one run
+# (coordinate frame!) never leak onto another — e.g. the sam-frame 800 m nest cubes auto-centre
+# correctly without any entry. WINDOW_CENTER places the animation window at this (x, y) (cube coords, m)
+# instead of the cube centre, clamped to keep the box inside the cube.
 # wcoast production run: centre each cube on the virtual-lidar column used in the obs-vs-model
 # comparison (lidar_obs_model_compare.py) so the two figure sets share the same lidar location.
 # cube 1 (CORAL) (119800, 39000) sits well inside its cube; cube 0 (Mt Darwin) (12600, -89800) is in
@@ -96,12 +99,61 @@ AUTO_CENTER_ON_CUBE = True
 # 200 m run: columns of strongest peak-to-trough T amplitude at 57 km over the whole run
 # (find_lidar_hotspot.py): cube 0 = 71.5 K, cube 1 = 51.9 K. Both sit >10 km inside their cube,
 # so the 20 km window is centred on them without clamping.
-WINDOW_CENTER_OVERRIDES = {
-    "darwin_240718_400m_coralT_ifs_wcoast": {0: (12600.0, -89800.0), 1: (119800.0, 39000.0)},
-    "darwin_200m_coralT_wcoast": {0: (15700.0, -50300.0), 1: (119500.0, 57900.0)},
+CUBE_OVERRIDES = {
+    "darwin_240718_400m_coralT_ifs_wcoast": {0: {"WINDOW_CENTER": (12600.0, -89800.0)},
+                                             1: {"WINDOW_CENTER": (119800.0, 39000.0)}},
+    "darwin_200m_coralT_wcoast": {0: {"WINDOW_CENTER": (15700.0, -50300.0)},
+                                  1: {"WINDOW_CENTER": (119500.0, 57900.0)}},
     # ts90 run: strongest peak-to-trough T at 57 km, >10 km inside the cube (find_lidar_hotspot.py)
-    "darwin_200m_coralT_wcoast_ts90": {0: (31300.0, -25300.0), 1: (73900.0, 10300.0)},
+    "darwin_200m_coralT_wcoast_ts90": {0: {"WINDOW_CENTER": (31300.0, -25300.0)},
+                                       1: {"WINDOW_CENTER": (73900.0, 10300.0)}},
+    "janmayen_241115_400m_bb": {0: {
+        "WINDOW_CENTER": (10800.0, 7200.0),
+        "HALF_WINDOW": None,
+        "Z_LIMITS": (None, 15000.0),
+        "TIMESERIES_ALTITUDE_VALUE": 3500.0,
+        "LIDAR_PROFILE_ALTITUDES": tuple(2000.0 + 500.0 * k for k in range(8)),
+        "CURTAIN_ZLIM_KM": (0.0, 15.0),
+        "TPRIME_CLIM": (-8.0, 8.0),
+        "TPRIME_CBAR_TICK_STEP": 2.0,
+        "W_CLIM": (-4.0, 4.0),
+        "W_CBAR_TICK_STEP": 1.0,
+        "SINGLE_LAMBDA2_PERCENTILE": 1.0,
+        "ISENTROPE_SPACING_M": 750.0,
+        "Z_EXAGGERATION": 2.0,
+        "Z_AXIS_LABELS": 4,
+        "USE_REFERENCE_DATETIME_FOR_LABELS": True,
+        "REFERENCE_DATETIME": "2024-11-15T14:00",
+    }},
+    "iceagnesi_261126T15_400m_ridge60": {0: {
+        "WINDOW_CENTER": (34800.0, 47600.0),
+        "HALF_WINDOW": 7600.0,
+        "Z_LIMITS": (7900.0, 18100.0),
+        "TIMESERIES_ALTITUDE_VALUE": 11683.0,
+        "LIDAR_PROFILE_ALTITUDES": tuple(10883.0 + 400.0 * k for k in range(8)),
+        "CURTAIN_ZLIM_KM": (7.9, 18.1),
+        "TPRIME_CLIM": (-8.0, 8.0),
+        "TPRIME_CBAR_TICK_STEP": 2.0,
+        "W_CLIM": (-2.0, 2.0),
+        "W_CBAR_TICK_STEP": 0.5,
+        "MANUAL_LAMBDA2_LEVEL": -1.0e-5,
+        "ISENTROPE_SPACING_M": 500.0,
+        "Z_EXAGGERATION": 1.0,
+        "Z_AXIS_LABELS": 6,
+        "RIGHT_COLUMN_WIDTH_RATIO": 1.25,
+        "VORTICITY_COLORMAP": cmaps.get_centered_cmap(cm.bam, "0.6"),
+        "LAMBDA2_SURFACE_STYLE": {"silhouette": {"color": "black", "line_width": 3.0}},
+        "USE_REFERENCE_DATETIME_FOR_LABELS": True,
+        "REFERENCE_DATETIME": "2026-11-26T15:00",
+    }},
 }
+CUBE_OVERRIDE_SETTINGS = (
+    "WINDOW_CENTER", "HALF_WINDOW", "Z_LIMITS", "TIMESERIES_ALTITUDE_VALUE", "LIDAR_PROFILE_ALTITUDES",
+    "CURTAIN_ZLIM_KM", "TPRIME_CLIM", "TPRIME_CBAR_TICK_STEP", "W_CLIM", "W_CBAR_TICK_STEP",
+    "SINGLE_LAMBDA2_PERCENTILE", "MANUAL_LAMBDA2_LEVEL", "ISENTROPE_SPACING_M", "Z_EXAGGERATION",
+    "Z_AXIS_LABELS", "USE_REFERENCE_DATETIME_FOR_LABELS", "REFERENCE_DATETIME", "RIGHT_COLUMN_WIDTH_RATIO",
+    "VORTICITY_COLORMAP", "LAMBDA2_SURFACE_STYLE",
+)
 VIRTUAL_LIDAR_LOCATION = (-10200.0, -62200.0)
 # QUARTER_CUT_REMOVED_CORNER is computed from CAMERA_YAW_DEG below (it must track the viewer-facing
 # corner so panel-e's cross stays face-on / its slices land in the background at any rotation).
@@ -136,14 +188,7 @@ CURTAIN_HIGHLIGHT_LW = 3.6  # panel-c horizontal line marking the panel-d slice 
 
 # Vertical (z) range [km] shown in the lidar T' time-height curtain.
 CURTAIN_ZLIM_KM = (52.0, 68.0)
-
-# Per-cube vortex-layer altitudes: the breaking level rises upstream, so cube 0 (upstream Mount
-# Darwin) needs its slice/lidar/profiles lifted to ~62-70 km. Each entry overrides (at run time)
-# TIMESERIES_ALTITUDE_VALUE (slice + lidar highlight, m), LIDAR_PROFILE_ALTITUDES (11 levels 800 m
-# apart from `profile_bottom`), and CURTAIN_ZLIM_KM. Cubes not listed keep the ~60 km defaults above.
-# wcoast run: both cubes use the 58 km slice + 56-64 km profiles + 52-68 km curtain defaults (no per-cube lift).
-# r1-tuned cube-0 override kept for reference: {0: {"ref": 62000.0, "profile_bottom": 56000.0, "curtain_zlim": (52.0, 68.0)}}
-ALTITUDE_OVERRIDES = {}
+CURTAIN_GROUND_COLOR = "0.85"
 
 NEGATIVE_LAMBDA2_ONLY = True
 SINGLE_LAMBDA2_REFERENCE_TIME_INDEX = TIME_INDEX
@@ -158,6 +203,7 @@ MANUAL_LAMBDA2_LEVEL = None
 # so it uses a divergent Crameri map (cm.bam) with a symmetric, zero-centered color range.
 VORTICITY_COMPONENT = "z"
 VORTICITY_COLORMAP = cm.bam
+LAMBDA2_SURFACE_STYLE = {}
 VORTICITY_PERCENTILE_RANGE = (5.0, 99.5)
 VORTICITY_CLIM = None  # fixed (lo, hi); None auto-scales (symmetric for a signed component)
 
@@ -196,6 +242,7 @@ WALL_GRID_N = 5
 SHOW_WALL_ISENTROPES = True
 ISENTROPE_COUNT = 16
 ISENTROPE_PCT = 1.0        # clip theta range to [pct, 100-pct] percentile before spacing the levels
+ISENTROPE_SPACING_M = None
 ISENTROPE_COLOR = "black"
 ISENTROPE_WIDTH = 2.0  # match the bottom w-contour line width (BOTTOM_W_CONTOUR_WIDTH)
 ISENTROPE_OPACITY = 0.55
@@ -205,6 +252,12 @@ ISENTROPE_OPACITY = 0.55
 SHOW_LAMBDA2_FLOOR_SHADOW = True
 SHADOW_COLOR = (0.35, 0.35, 0.35)
 SHADOW_OPACITY = 0.35
+SHADOW_TERRAIN_LIFT_M = 50.0
+
+LAND_MIN_HEIGHT_M = 1.0
+TERRAIN_COLORMAP = cmaps.get_terrain_cmap()
+TERRAIN_CLIM_M = (-50.0, 2400.0)
+SEA_COLOR = "#dce9f5"
 
 SMOOTH_SIGMA = 2.0
 
@@ -237,6 +290,7 @@ W_CBAR_TICK_STEP = 8.0  # w colorbar tick spacing (matplotlib): -32,-24,...,32
 CUBE_CBAR_SHRINK = 0.7  # panel a/d matplotlib colorbar height (fraction of the panel)
 CUBE_CBAR_ASPECT = 25   # panel a/d colorbar thinness (lower = wider; ~matches the T' colorbar width)
 HEIGHT_CBAR_HEIGHT_FRAC = 0.75  # altitude colorbar height as a fraction of panel b (centered)
+HEIGHT_CBAR_NBINS = 4
 
 VORTICITY_SCALAR_BAR_ARGS = dict(
     title_font_size=14,
@@ -280,6 +334,9 @@ SHOW_BOUNDS_AXES = True
 SHOW_AXES = False
 SHOW_TIME_LABEL_3D = False  # time is shown only in the lidar block (panel b); off for the 3D panels
 WINDOW_SIZE_3D = (950, 720)
+Z_EXAGGERATION = 1.0
+Z_AXIS_LABELS = 5
+CUBE_NOTE_XY = (0.015, 0.97)
 
 # Tilt the 3D camera this many degrees below the rotated-isometric default -> a more horizontal
 # view that shows the vortices' vertical structure better while still seeing the panel-d slice.
@@ -318,6 +375,9 @@ USE_REFERENCE_DATETIME_FOR_LABELS = False
 REFERENCE_DATETIME = None
 LIDAR_TIME_TEXT_X = 0.02
 LIDAR_TIME_TEXT_Y = 0.96
+SERIES_LABEL_GAP = 0.03
+TIME_TICK_STEPS_S = (60, 120, 300, 600, 1200, 1800, 3600, 7200, 10800, 21600)
+TIME_TICK_MAX_INTERVALS = 7
 
 COMBINED_FIGURE_SIZE = (16.0, 12.0)
 COMBINED_DPI = 150
@@ -403,6 +463,29 @@ def load_time_slice(ds, time_index, stride=(1, 1, 1), extra_var_names=None):
     return x, y, z, arrays
 
 
+def physical_heights(ds, stride=(1, 1, 1)):
+    """Physical heights zcr (z, y, x) of a cube on terrain-following levels; None when its levels are flat."""
+    if "zcr" not in ds:
+        return None
+    z_stride, y_stride, x_stride = stride
+    zcr = np.asarray(ds["zcr"].transpose(Z_NAME, Y_NAME, X_NAME).values, dtype=np.float64)
+    zcr = zcr[::z_stride, ::y_stride, ::x_stride]
+    z = np.asarray(ds[Z_NAME].values, dtype=np.float64)[::z_stride]
+    if not plt_helper.is_terrain_following(zcr, z[:, None, None]):
+        return None
+    return zcr
+
+
+def level_mean_profile(field, heights, z):
+    """Horizontal mean of a (z, y, x) field on the heights z, each column interpolated from its own heights."""
+    columns = np.asarray(field, dtype=np.float64).reshape(field.shape[0], -1)
+    column_heights = np.asarray(heights, dtype=np.float64).reshape(heights.shape[0], -1)
+    on_levels = np.empty((len(z), columns.shape[1]))
+    for c in range(columns.shape[1]):
+        on_levels[:, c] = np.interp(z, column_heights[:, c], columns[:, c], left=np.nan, right=np.nan)
+    return np.nanmean(on_levels, axis=1)
+
+
 def normalize_limits(limits):
     if limits is None:
         return None
@@ -486,10 +569,15 @@ def compute_temperature_from_ideal_gas(density, pressure, rd=RD):
     return pressure / (density * rd)
 
 
-def compute_tprime_from_temperature(temperature):
+def compute_tprime_from_temperature(temperature, zcr=None, z=None):
+    """T' against the horizontal-mean T, taken on physical heights when the levels are terrain-following (zcr)."""
     temperature = np.asarray(temperature, dtype=np.float64)
-    mean_xy = np.nanmean(temperature, axis=(1, 2), keepdims=True)
-    return temperature - mean_xy
+    if zcr is None:
+        mean_xy = np.nanmean(temperature, axis=(1, 2), keepdims=True)
+        return temperature - mean_xy
+    profile = level_mean_profile(temperature, zcr, z)
+    valid = np.isfinite(profile)
+    return temperature - np.interp(zcr, np.asarray(z, dtype=np.float64)[valid], profile[valid])
 
 
 def get_nearest_index(coord_values, coord_value):
@@ -512,18 +600,24 @@ def load_virtual_lidar_tprime(ds, x_value=None, y_value=None):
     theta = ds[THETA_NAME].transpose(TIME_NAME, Z_NAME, Y_NAME, X_NAME)
     exner = ds[EXNER_NAME].transpose(TIME_NAME, Z_NAME, Y_NAME, X_NAME)
     temperature = theta * exner
-    tprime = temperature - temperature.mean(dim=(Y_NAME, X_NAME))
-    curtain = tprime.isel({Y_NAME: int(y_index), X_NAME: int(x_index)}).load()
+    z = np.asarray(ds[Z_NAME].values)
+    zcr = physical_heights(ds)
+    if zcr is None:
+        tprime = temperature - temperature.mean(dim=(Y_NAME, X_NAME))
+        curtain = tprime.isel({Y_NAME: int(y_index), X_NAME: int(x_index)}).load()
+    else:
+        curtain = np.stack([compute_tprime_from_temperature(t, zcr, z)[:, y_index, x_index]
+                            for t in temperature.values])
+        z = zcr[:, y_index, x_index]
 
     times = np.asarray(ds[TIME_NAME].values)
-    z = np.asarray(ds[Z_NAME].values)
     x_val = float(x_values[int(x_index)])
     y_val = float(y_values[int(y_index)])
 
     return (
         times,
         z,
-        np.asarray(curtain.values),
+        np.asarray(curtain),
         int(x_index),
         int(y_index),
         x_val,
@@ -531,7 +625,17 @@ def load_virtual_lidar_tprime(ds, x_value=None, y_value=None):
     )
 
 
-def compute_lambda2_and_vorticity(u, v, w, x, y, z):
+def physical_gradients(field, x, y, z, metric=None):
+    """d/dz, d/dy, d/dx of a (z, y, x) field; metric = np.gradient of zcr adds the terrain-following terms."""
+    d_dz, d_dy, d_dx = np.gradient(field, z, y, x, edge_order=2)
+    if metric is None:
+        return d_dz, d_dy, d_dx
+    dzcr_dz, dzcr_dy, dzcr_dx = metric
+    d_dz = d_dz / dzcr_dz
+    return d_dz, d_dy - dzcr_dy * d_dz, d_dx - dzcr_dx * d_dz
+
+
+def compute_lambda2_and_vorticity(u, v, w, x, y, z, zcr=None):
     u = np.asarray(u, dtype=np.float64)
     v = np.asarray(v, dtype=np.float64)
     w = np.asarray(w, dtype=np.float64)
@@ -542,9 +646,10 @@ def compute_lambda2_and_vorticity(u, v, w, x, y, z):
     if min(len(x), len(y), len(z)) < 3:
         raise ValueError("Need at least 3 points along x, y, and z to compute gradients.")
 
-    du_dz, du_dy, du_dx = np.gradient(u, z, y, x, edge_order=2)
-    dv_dz, dv_dy, dv_dx = np.gradient(v, z, y, x, edge_order=2)
-    dw_dz, dw_dy, dw_dx = np.gradient(w, z, y, x, edge_order=2)
+    metric = None if zcr is None else np.gradient(zcr, z, y, x, edge_order=2)
+    du_dz, du_dy, du_dx = physical_gradients(u, x, y, z, metric)
+    dv_dz, dv_dy, dv_dx = physical_gradients(v, x, y, z, metric)
+    dw_dz, dw_dy, dw_dx = physical_gradients(w, x, y, z, metric)
 
     sxx = du_dx
     syy = dv_dy
@@ -607,12 +712,14 @@ def compute_lambda2_and_vorticity(u, v, w, x, y, z):
     return lambda2, vort_scalars, vort_mag, (vort_x, vort_y, vort_z), vort_name
 
 
-def build_structured_grid(x, y, z, point_arrays, active_scalar_name):
+def build_structured_grid(x, y, z, point_arrays, active_scalar_name, zcr=None):
     x = np.asarray(x)
     y = np.asarray(y)
     z = np.asarray(z)
 
     xg, yg, zg = np.meshgrid(x, y, z, indexing="ij")
+    if zcr is not None:
+        zg = np.transpose(zcr, (2, 1, 0))
     grid = pv.StructuredGrid(xg, yg, zg)
 
     expected_shape = (len(z), len(y), len(x))
@@ -755,12 +862,12 @@ def format_reference_timestamp(elapsed_seconds):
     if not USE_REFERENCE_DATETIME_FOR_LABELS or REFERENCE_DATETIME is None:
         return None
     ts = pd.to_datetime(REFERENCE_DATETIME) + pd.to_timedelta(float(elapsed_seconds), unit="s")
-    return ts.strftime("%Y-%m-%d %H:%M:%S")
+    return ts.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def format_time_value(value, time_start_value, frame_index=None):
     elapsed_seconds = float(np.asarray(compute_elapsed_seconds(value, time_start_value)).reshape(-1)[0])
-    label = f"Time: {format_elapsed_hms(elapsed_seconds)}s"
+    label = f"Time: {format_elapsed_hms(elapsed_seconds)}"
     if frame_index is not None:
         label += f" ({int(frame_index):03d})"
     reference_label = format_reference_timestamp(elapsed_seconds)
@@ -771,6 +878,13 @@ def format_time_value(value, time_start_value, frame_index=None):
 
 def format_elapsed_tick_label(value, pos=None):
     return format_elapsed_hms(value)
+
+
+def elapsed_time_locator(start_s, stop_s):
+    """Major ticks every TIME_TICK_STEPS_S step that splits start_s..stop_s into at most TIME_TICK_MAX_INTERVALS."""
+    span = abs(float(stop_s) - float(start_s))
+    step = plt_helper.tick_step(span, TIME_TICK_STEPS_S, TIME_TICK_MAX_INTERVALS)
+    return mticker.MultipleLocator(step)
 
 
 def apply_rotated_default_camera(plotter):
@@ -888,9 +1002,10 @@ def prepare_scene_data_for_time(ds, time_index, lambda2_level, stride=(1, 1, 1))
     theta = np.asarray(arrays[THETA_NAME], dtype=np.float64)
     exner = np.asarray(arrays[EXNER_NAME], dtype=np.float64)
 
+    zcr = physical_heights(ds, stride)
     temperature = compute_temperature_from_theta_exner(theta, exner)
-    tprime = compute_tprime_from_temperature(temperature)
-    lambda2, vort_scalars, vort_mag, vort_vector, vort_name = compute_lambda2_and_vorticity(u, v, w, x, y, z)
+    tprime = compute_tprime_from_temperature(temperature, zcr, z)
+    lambda2, vort_scalars, vort_mag, vort_vector, vort_name = compute_lambda2_and_vorticity(u, v, w, x, y, z, zcr)
 
     if SMOOTH_SIGMA and SMOOTH_SIGMA > 0:
         if gaussian_filter is None:
@@ -912,8 +1027,11 @@ def prepare_scene_data_for_time(ds, time_index, lambda2_level, stride=(1, 1, 1))
         "theta": theta,
         "exner": exner,
     }
-    grid = build_structured_grid(x, y, z, point_arrays=point_arrays, active_scalar_name="lambda2")
+    grid = build_structured_grid(x, y, z, point_arrays=point_arrays, active_scalar_name="lambda2", zcr=zcr)
     surface = grid.contour(isosurfaces=[float(lambda2_level)], scalars="lambda2")
+    floor = None
+    if float(z[0]) <= 0.0:
+        floor = np.zeros((len(y), len(x))) if zcr is None else zcr[0]
 
     return {
         "x": x,
@@ -925,6 +1043,7 @@ def prepare_scene_data_for_time(ds, time_index, lambda2_level, stride=(1, 1, 1))
         "grid": grid,
         "surface": surface,
         "vorticity_name": vort_name,
+        "floor": floor,
     }
 
 
@@ -968,7 +1087,25 @@ def build_lambda2_slice_contours_from_surface(surface, normal, origin):
     return None if lines.n_points == 0 else lines
 
 
-def add_lambda2_floor_shadow(plotter, surface, z):
+def floor_height_at(x, y, floor, points_xy):
+    """Floor height (y, x array) bilinear at the (n, 2) horizontal positions points_xy."""
+    interpolator = RegularGridInterpolator((np.asarray(y, dtype=float), np.asarray(x, dtype=float)),
+                                           np.asarray(floor, dtype=float), bounds_error=False, fill_value=None)
+    return interpolator(np.asarray(points_xy, dtype=float)[:, ::-1])
+
+
+def add_terrain_surface(plotter, x, y, floor):
+    """Draw the cube floor as terrain in TERRAIN_COLORMAP over TERRAIN_CLIM_M, sea cells in SEA_COLOR."""
+    xg, yg = np.meshgrid(np.asarray(x, dtype=float), np.asarray(y, dtype=float), indexing="ij")
+    heights = np.asarray(floor, dtype=float).T
+    colors = TERRAIN_COLORMAP(Normalize(*TERRAIN_CLIM_M)(heights))
+    colors[heights < LAND_MIN_HEIGHT_M] = to_rgba(SEA_COLOR)
+    terrain = pv.StructuredGrid(xg, yg, heights)
+    terrain.point_data["terrain_rgb"] = np.round(255 * colors[..., :3]).astype(np.uint8).reshape(-1, 3, order="F")
+    plotter.add_mesh(terrain, scalars="terrain_rgb", rgb=True, smooth_shading=True, show_scalar_bar=False)
+
+
+def add_lambda2_floor_shadow(plotter, surface, x, y, z, floor=None):
     """Project the lambda2 isosurface straight down onto the cube floor as a flat, semi-transparent
     grey silhouette — a 'shadow' that pins each vortex tube to its horizontal (x, y) position."""
     if not SHOW_LAMBDA2_FLOOR_SHADOW or surface is None or surface.n_points == 0:
@@ -976,16 +1113,26 @@ def add_lambda2_floor_shadow(plotter, surface, z):
     zmin, zmax = float(np.min(z)), float(np.max(z))
     shadow = surface.copy(deep=True)
     pts = np.asarray(shadow.points).copy()
-    pts[:, 2] = zmin + 1e-3 * (zmax - zmin)  # just above the floor to avoid z-fighting
+    if floor is None:
+        pts[:, 2] = zmin + 1e-3 * (zmax - zmin)  # just above the floor to avoid z-fighting
+    else:
+        pts[:, 2] = floor_height_at(x, y, floor, pts[:, :2]) + SHADOW_TERRAIN_LIFT_M
     shadow.points = pts
     plotter.add_mesh(shadow, color=SHADOW_COLOR, opacity=SHADOW_OPACITY, lighting=False,
                      smooth_shading=False, show_scalar_bar=False)
 
 
 def _isentrope_levels(grid, n=ISENTROPE_COUNT, pct=ISENTROPE_PCT):
-    """Evenly spaced theta (isentrope) levels over the cube's theta range (percentile-clipped)."""
+    """Evenly spaced theta (isentrope) levels over the cube's theta range (percentile-clipped), or with
+    ISENTROPE_SPACING_M the horizontal-mean theta at every ISENTROPE_SPACING_M of height."""
     if "theta" not in grid.point_data:
         return None
+    if ISENTROPE_SPACING_M:
+        shape = tuple(grid.dimensions)[::-1]
+        heights = np.asarray(grid.points[:, 2], dtype=float).reshape(shape)
+        levels = level_mean_profile(np.asarray(grid.point_data["theta"], dtype=float).reshape(shape), heights,
+                                    np.arange(np.nanmin(heights), np.nanmax(heights), ISENTROPE_SPACING_M)[1:])
+        return levels[np.isfinite(levels)]
     th = np.asarray(grid.point_data["theta"], dtype=float)
     th = th[np.isfinite(th)]
     if th.size == 0:
@@ -1129,9 +1276,12 @@ def populate_plotter_variant(
     surface = scene_data["surface"]
     w = scene_data["w"]
     vort_name = scene_data["vorticity_name"]
+    floor = scene_data["floor"]
 
     if SHOW_OUTLINE:
         plotter.add_mesh(grid.outline(), color="black", line_width=1)
+    if floor is not None:
+        add_terrain_surface(plotter, x, y, floor)
 
     if variant == "classic":
         if surface.n_points > 0:
@@ -1146,6 +1296,7 @@ def populate_plotter_variant(
                 smooth_shading=True,
                 show_scalar_bar=SHOW_VORTICITY_SCALAR_BAR_IN_CLASSIC_VIEW,
                 scalar_bar_args=sb_args,
+                **LAMBDA2_SURFACE_STYLE,
             )
 
     elif variant == "xz_slice":
@@ -1173,6 +1324,7 @@ def populate_plotter_variant(
                     opacity=1.0,
                     smooth_shading=True,
                     show_scalar_bar=False,
+                    **LAMBDA2_SURFACE_STYLE,
                 )
 
         yz_slice = grid.slice(normal="x", origin=(float(lidar_x_val), float(np.mean(y)), float(np.mean(z))))
@@ -1300,7 +1452,7 @@ def populate_plotter_variant(
         add_field_backdrop(plotter, grid, x, y, z, "tprime", TPRIME_COLORMAP_3D, tprime_clim,
                            isentropes=True, floor=False, slice_level=slice_z_val)
 
-    add_lambda2_floor_shadow(plotter, surface, z)
+    add_lambda2_floor_shadow(plotter, surface, x, y, z, floor)
 
     if SHOW_BOTTOM_W_CONTOURS:
         bottom_lines = build_bottom_w_contours(x, y, z, w, bottom_w_contour_levels)
@@ -1312,8 +1464,14 @@ def populate_plotter_variant(
     add_mean_wind_arrow(plotter, x, y, z, u, v)
 
     if lidar_x_val is not None and lidar_y_val is not None:
-        add_virtual_lidar_line(plotter, float(lidar_x_val), float(lidar_y_val), float(np.nanmin(z)), float(np.nanmax(z)))
+        lidar_base = float(np.nanmin(z)) if floor is None else float(
+            floor_height_at(x, y, floor, [[float(lidar_x_val), float(lidar_y_val)]])[0])
+        add_virtual_lidar_line(plotter, float(lidar_x_val), float(lidar_y_val), lidar_base, float(np.nanmax(z)))
 
+    if Z_EXAGGERATION != 1.0:
+        for actor in plotter.renderer.actors.values():
+            if hasattr(actor, "SetScale"):
+                actor.SetScale(1.0, 1.0, float(Z_EXAGGERATION))
     plotter.add_bounding_box(color="black")
     if SHOW_BOUNDS_AXES:
         # NB: show_bounds must come AFTER add_bounding_box — add_bounding_box resets the cube-axes
@@ -1324,7 +1482,7 @@ def populate_plotter_variant(
             axes_ranges=[float(np.min(x)) / 1e3, float(np.max(x)) / 1e3,
                          float(np.min(y)) / 1e3, float(np.max(y)) / 1e3,
                          float(np.min(z)) / 1e3, float(np.max(z)) / 1e3],
-            fmt="%.0f", n_xlabels=5, n_ylabels=5, n_zlabels=5, font_size=10,
+            fmt="%.0f", n_xlabels=5, n_ylabels=5, n_zlabels=Z_AXIS_LABELS, font_size=10,
         )
         # Drop the two x/y labels that collide at the viewer-facing (removed-corner) bottom vertex.
         rc = QUARTER_CUT_REMOVED_CORNER
@@ -1432,6 +1590,23 @@ def add_panel_label(ax, label, x=0.96, y=0.93):
     )
 
 
+def keep_lines_below_label(ax, label, gap=SERIES_LABEL_GAP):
+    """Raise the upper y-limit of ax until its data lines under the drawn label box pass below it; True if raised."""
+    box = label.get_bbox_patch().get_window_extent()
+    x0, x1 = ax.transData.inverted().transform([(box.x0, box.y0), (box.x1, box.y0)])[:, 0]
+    room = ax.transAxes.inverted().transform((box.x0, box.y0))[1] - gap
+    lo, hi = ax.get_ylim()
+    peak = lo
+    for line in ax.get_lines():
+        if line.get_transform() is ax.transData:
+            xs, ys = (np.asarray(v, dtype=float) for v in line.get_data())
+            peak = max(peak, float(ys[(xs >= x0) & (xs <= x1) & np.isfinite(ys)].max(initial=lo)))
+    if (peak - lo) / (hi - lo) <= room:
+        return False
+    ax.set_ylim(lo, lo + (peak - lo) / room)
+    return True
+
+
 def plot_virtual_lidar_panels(ax_curtain, ax_series, times, z, tprime_curtain, current_time_value, tprime_clim, frame_index=None):
     times = np.asarray(times)
     z = np.asarray(z)
@@ -1453,6 +1628,8 @@ def plot_virtual_lidar_panels(ax_curtain, ax_series, times, z, tprime_curtain, c
         cmap=TPRIME_COLORMAP,
         extend="both",
     )
+    if z_km[0] > CURTAIN_ZLIM_KM[0]:
+        ax_curtain.axhspan(CURTAIN_ZLIM_KM[0], z_km[0], color=CURTAIN_GROUND_COLOR, lw=0)
     formatter = mticker.FuncFormatter(format_elapsed_tick_label)
     ax_curtain.xaxis.set_major_formatter(formatter)
     ax_series.xaxis.set_major_formatter(formatter)
@@ -1477,7 +1654,7 @@ def plot_virtual_lidar_panels(ax_curtain, ax_series, times, z, tprime_curtain, c
     # time label lives in the series panel (b); shift its axes-fraction y so its absolute distance
     # from the top of the (shorter) series axis matches the original placement in the curtain
     series_time_y = 1.0 - (1.0 - LIDAR_TIME_TEXT_Y) * (RIGHT_COLUMN_HEIGHT_RATIOS[1] / RIGHT_COLUMN_HEIGHT_RATIOS[0])
-    ax_series.text(
+    time_label = ax_series.text(
         LIDAR_TIME_TEXT_X,
         series_time_y,
         format_time_value(current_time_value, time_start_value, frame_index=frame_index),
@@ -1492,10 +1669,10 @@ def plot_virtual_lidar_panels(ax_curtain, ax_series, times, z, tprime_curtain, c
     ax_curtain.set_ylim(*CURTAIN_ZLIM_KM)
 
     ax_series.axvline(current_x, linestyle="--", linewidth=1.8, color="black")
-    ax_series.set_ylabel("T'")
+    ax_series.set_ylabel(r"$T'$ / K")
     ax_series.grid(True, alpha=0.28)
     plt.setp(ax_series.get_xticklabels(), visible=False)
-    return mesh
+    return mesh, time_label
 
 
 def render_combined_frame(
@@ -1577,6 +1754,8 @@ def render_combined_frame(
     ax_ul.imshow(img_classic)
     ax_ul.axis("off")
     add_panel_label(ax_ul, "(a)", x=0.985, y=0.97)
+    if Z_EXAGGERATION != 1.0:
+        plt_helper.add_corner_label(ax_ul, rf"vertical exaggeration $\times${Z_EXAGGERATION:g}", *CUBE_NOTE_XY)
     sm_vort = ScalarMappable(norm=Normalize(vmin=float(vorticity_clim[0]), vmax=float(vorticity_clim[1])),
                              cmap=VORTICITY_COLORMAP)
     cb_vort = fig.colorbar(sm_vort, ax=ax_ul, extend="both", shrink=CUBE_CBAR_SHRINK,
@@ -1605,7 +1784,7 @@ def render_combined_frame(
     ax_lr.axis("off")
     add_panel_label(ax_lr, "(e)", x=0.985, y=0.97)
 
-    mesh = plot_virtual_lidar_panels(
+    mesh, time_label = plot_virtual_lidar_panels(
         ax_curtain=ax_curtain,
         ax_series=ax_series,
         times=times_lidar,
@@ -1620,6 +1799,7 @@ def render_combined_frame(
     if time_axis_limits is not None:
         ax_curtain.set_xlim(time_axis_limits)
         ax_series.set_xlim(time_axis_limits)
+    ax_series.xaxis.set_major_locator(elapsed_time_locator(*ax_series.get_xlim()))
 
     # small, thin T' colorbar centered on the right column (~half into the lidar block, half into
     # the cube), shared by the curtain, the cube panel, and the panel-a T' walls
@@ -1634,6 +1814,8 @@ def render_combined_frame(
     # to the same [0, 0.9] range the lines use, placed next to panel b only (top-right corner),
     # spanning panel b's height and the same width as the T' colorbar.
     fig.canvas.draw()
+    if keep_lines_below_label(ax_series, time_label):
+        fig.canvas.draw()
     pos_b = ax_series.get_position()
     pos_t = cbar.ax.get_position()
     cbar_h_height = HEIGHT_CBAR_HEIGHT_FRAC * pos_b.height
@@ -1644,7 +1826,8 @@ def render_combined_frame(
     sm_height = ScalarMappable(norm=Normalize(vmin=alts_km.min(), vmax=alts_km.max()),
                                cmap=ListedColormap(LIDAR_PROFILE_CMAP(np.linspace(0.0, 0.9, 256))))
     cbar_h = fig.colorbar(sm_height, cax=cax_h, extend="both")
-    cbar_h.set_ticks(np.arange(np.ceil(alts_km.min() / 2.0) * 2.0, alts_km.max() + 1e-6, 2.0))
+    height_ticks = mticker.MaxNLocator(nbins=HEIGHT_CBAR_NBINS, steps=[1, 2, 5, 10]).tick_values(alts_km.min(), alts_km.max())
+    cbar_h.set_ticks(height_ticks[(height_ticks >= alts_km.min()) & (height_ticks <= alts_km.max())])
     cbar_h.set_label(f"{Z_NAME} / km")
 
     fig.canvas.draw()
@@ -1839,44 +2022,36 @@ def resolve_nc_path(simulation_name: str, cube_index: int = 0) -> Path:
     )
 
 
-def center_view_on_cube(nc_path, cube_index=0, simulation_name=""):
-    """Override the virtual-lidar location and the X/Y zoom window with either a per-simulation
-    per-cube override centre (WINDOW_CENTER_OVERRIDES) or, by default, the loaded cube's horizontal
-    centre — so any cube renders with the same view without hand-tuning. The chosen centre is
-    clamped to keep the window inside the cube. Must run before prepare_worker_config / worker fork
-    so the updated globals propagate."""
+def center_view_on_cube(nc_path):
+    """Put the virtual lidar and the +/-HALF_WINDOW X/Y window (None = whole cube) at WINDOW_CENTER, else the
+    cube's horizontal centre, clamped inside the cube; run before prepare_worker_config / the worker fork."""
     global VIRTUAL_LIDAR_LOCATION, X_LIMITS, Y_LIMITS
     with xr.open_dataset(nc_path, decode_times=False) as ds:
         xa = np.asarray(ds[X_NAME].values)
         ya = np.asarray(ds[Y_NAME].values)
-    override = WINDOW_CENTER_OVERRIDES.get(simulation_name, {}).get(int(cube_index))
-    if override is not None:
-        xc, yc = float(override[0]), float(override[1])
-        xc = min(max(xc, float(xa.min()) + HALF_WINDOW), float(xa.max()) - HALF_WINDOW)
-        yc = min(max(yc, float(ya.min()) + HALF_WINDOW), float(ya.max()) - HALF_WINDOW)
-        src = f"cube-{int(cube_index)} override"
+    half = 0.0 if HALF_WINDOW is None else float(HALF_WINDOW)
+    if WINDOW_CENTER is not None:
+        xc = min(max(float(WINDOW_CENTER[0]), float(xa.min()) + half), float(xa.max()) - half)
+        yc = min(max(float(WINDOW_CENTER[1]), float(ya.min()) + half), float(ya.max()) - half)
+        src = "WINDOW_CENTER"
     else:
         xc, yc = float(xa.mean()), float(ya.mean())
         src = "cube centre"
     VIRTUAL_LIDAR_LOCATION = (xc, yc)
-    X_LIMITS = (xc - HALF_WINDOW, xc + HALF_WINDOW)
-    Y_LIMITS = (yc - HALF_WINDOW, yc + HALF_WINDOW)
-    print(f"[i]  Centered view on {src}: lidar=({xc:.0f}, {yc:.0f}) m, window +/-{HALF_WINDOW:.0f} m")
+    X_LIMITS = None if HALF_WINDOW is None else (xc - half, xc + half)
+    Y_LIMITS = None if HALF_WINDOW is None else (yc - half, yc + half)
+    print(f"[i]  Centered view on {src}: lidar=({xc:.0f}, {yc:.0f}) m, window +/-{HALF_WINDOW} m")
 
 
-def apply_altitude_override(cube_index=0):
-    """Lift the panel-d slice / lidar highlight / profile band / curtain z-range to the cube's own
-    vortex layer (ALTITUDE_OVERRIDES). Must run before prepare_worker_config / worker fork."""
-    global TIMESERIES_ALTITUDE_VALUE, LIDAR_PROFILE_ALTITUDES, CURTAIN_ZLIM_KM
-    ov = ALTITUDE_OVERRIDES.get(int(cube_index))
-    if ov is None:
-        return
-    TIMESERIES_ALTITUDE_VALUE = ov["ref"]
-    LIDAR_PROFILE_ALTITUDES = tuple(float(ov["profile_bottom"]) + 800.0 * k for k in range(11))
-    CURTAIN_ZLIM_KM = tuple(ov["curtain_zlim"])
-    print(f"[i]  Altitude override for cube {int(cube_index)}: ref={TIMESERIES_ALTITUDE_VALUE:.0f} m, "
-          f"profiles {LIDAR_PROFILE_ALTITUDES[0]/1e3:.0f}-{LIDAR_PROFILE_ALTITUDES[-1]/1e3:.0f} km, "
-          f"curtain {CURTAIN_ZLIM_KM}")
+def apply_cube_overrides(simulation_name, cube_index=0):
+    """Replace the module settings listed for this simulation and cube in CUBE_OVERRIDES; run before the fork."""
+    overrides = CUBE_OVERRIDES.get(simulation_name, {}).get(int(cube_index), {})
+    unknown = sorted(set(overrides) - set(CUBE_OVERRIDE_SETTINGS))
+    if unknown:
+        raise KeyError(f"CUBE_OVERRIDES[{simulation_name!r}][{int(cube_index)}] sets unsupported {unknown}")
+    globals().update(overrides)
+    for name, value in overrides.items():
+        print(f"[i]  {simulation_name} cube {int(cube_index)}: {name} = {value!r}")
 
 
 def prepare_worker_config(nc_path: Path):
@@ -1926,9 +2101,11 @@ def prepare_worker_config(nc_path: Path):
     theta_ref = arrays_ref[THETA_NAME]
     exner_ref = arrays_ref[EXNER_NAME]
 
+    zcr_ref = physical_heights(ds, STRIDE)
     temperature_ref = compute_temperature_from_theta_exner(theta_ref, exner_ref)
-    tprime_ref = compute_tprime_from_temperature(temperature_ref)
-    lambda2_ref, vort_scalars_ref, _, _, vort_name_ref = compute_lambda2_and_vorticity(u_ref, v_ref, w_ref, x_ref, y_ref, z_ref)
+    tprime_ref = compute_tprime_from_temperature(temperature_ref, zcr_ref, z_ref)
+    lambda2_ref, vort_scalars_ref, _, _, vort_name_ref = compute_lambda2_and_vorticity(
+        u_ref, v_ref, w_ref, x_ref, y_ref, z_ref, zcr_ref)
 
     if SMOOTH_SIGMA and SMOOTH_SIGMA > 0:
         if gaussian_filter is None:
@@ -2008,9 +2185,9 @@ def run_animation(simulation_name: str, cube_index: int = 0, render_all: bool = 
     nc_path = resolve_nc_path(simulation_name, cube_index)
     print(f"[i]  Using cube file: {nc_path}")
 
+    apply_cube_overrides(simulation_name, cube_index)
     if AUTO_CENTER_ON_CUBE:
-        center_view_on_cube(nc_path, cube_index, simulation_name)
-    apply_altitude_override(cube_index)
+        center_view_on_cube(nc_path)
 
     prepared = prepare_worker_config(nc_path)
     ds = prepared["ds"]
