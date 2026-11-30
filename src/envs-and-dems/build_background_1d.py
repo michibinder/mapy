@@ -39,18 +39,21 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-plt.style.use("/work/bd0620/b309199/mapy/src/latex_default.mplstyle")
+ON_JUPITER = Path("/e/project1/gwturb").is_dir()
+BASE = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
+
+plt.style.use(str(BASE / "mapy/src/latex_default.mplstyle"))
 
 # ======================================================================================
 # CONFIG -- every lever lives here
 # ======================================================================================
-JAWARA_FILE = Path("/work/bd0620/b309199/mapy/data/jawara/jawara_patagonia_240718.nc")
-ERA5_FILE = Path("/work/bd0620/b309199/data/era5-data/20240718-2136-ml-int.nc")  # native 0.25 deg, 0-70 km
-CORAL_FILE = Path("/work/bd0620/b309199/mapy/data/coral/20240718-2136_T15Z900.nc")
-OUT_NC = Path("/work/bd0620/b309199/mapy/data/envs/jawara_240719T01_coralT_200m_l641.nc")
-OUT_FIG = Path("/work/bd0620/b309199/claude/tmp/background_1d_coralT.png")
-OUT_FIG_FULL = Path("/work/bd0620/b309199/claude/tmp/background_1d_coralT_fullcolumn.png")
-REF_NC = Path("/work/bd0620/b309199/mapy/data/envs/jawara_240719T01_blend_400m_l321.nc")  # current, for comparison
+JAWARA_FILE = BASE / "mapy/data/jawara/jawara_patagonia_240718.nc"
+ERA5_FILE = BASE / "data/era5-data/20240718-2136-ml-int.nc"  # native 0.25 deg, 0-70 km
+CORAL_FILE = BASE / "mapy/data/coral/20240718-2136_T15Z900.nc"
+OUT_NC = BASE / "mapy/data/envs/jawara_240719T01_coralT_200m_l641.nc"
+OUT_FIG = BASE / "claude/tmp/background_1d_coralT.png"
+OUT_FIG_FULL = BASE / "claude/tmp/background_1d_coralT_fullcolumn.png"
+REF_NC = BASE / "mapy/data/envs/jawara_240719T01_blend_400m_l321.nc"  # current, for comparison
 
 # --- model vertical grid ---
 NZ = 641
@@ -345,6 +348,19 @@ def _knob_tag():
     return tag
 
 
+def write_profile(zmodel, u, v, th, rho, exner, out_nc, attrs=None):
+    """Write the 1D ambient profile in the netCDF layout PMAP reads, with optional global attributes."""
+    out = xr.Dataset(
+        {"u": ("level", u), "v": ("level", v), "w": ("level", np.zeros_like(u)),
+         "th": ("level", th), "rho": ("level", rho), "exner": ("level", exner)},
+        coords={"level": zmodel.astype("int64")},
+        attrs=attrs,
+    )
+    out_nc.parent.mkdir(parents=True, exist_ok=True)
+    out.to_netcdf(out_nc)
+    print(f"wrote {out_nc}")
+
+
 def main():
     zmodel = np.arange(NZ) * DZ
 
@@ -365,15 +381,7 @@ def main():
     print(f"  low-level forcing |U| @ 3 km = {np.hypot(u[k3], v[k3]):.1f} m/s  "
           f"(u,v = {u[k3]:.1f}, {v[k3]:.1f})")
 
-    out = xr.Dataset(
-        {"u": ("level", u), "v": ("level", v), "w": ("level", np.zeros_like(u)),
-         "th": ("level", th), "rho": ("level", rho), "exner": ("level", exner)},
-        coords={"level": zmodel.astype("int64")},
-    )
-    out_nc = OUT_NC.with_name(OUT_NC.stem + _knob_tag() + OUT_NC.suffix)
-    out_nc.parent.mkdir(parents=True, exist_ok=True)
-    out.to_netcdf(out_nc)
-    print(f"wrote {out_nc}")
+    write_profile(zmodel, u, v, th, rho, exner, OUT_NC.with_name(OUT_NC.stem + _knob_tag() + OUT_NC.suffix))
 
     t_coral_night_raw = coral_raw_mean(zmodel, "nightly")
     t_coral_3h_raw = coral_raw_mean(zmodel, "first3h")
