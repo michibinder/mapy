@@ -1,11 +1,16 @@
 """Surface streamlines around the circular-mountain simulations (revision task R2-GC2).
 
-Two-row figure for the JAS paper (Sec. 6e), circular-mountain runs L = 1, 10, 100 km.
-Top row (a-c): surface flow — meridional wind perturbation v' shaded (v_e = 0, so
-v' = v), streamlines of (u, v), topography as dashed contours.
-Bottom row (d-f): w at z = 10 km — the 3D (ship-wave) pattern that spreads wave energy
-laterally out of the y = 0 plane, the actual reason the y = 0 centerline diagnostics
-see less wave signal than for the 2D ridge (the L = 100 km panel is scaled x10).
+One-row figure, Fig. R1 of the JAS-D-26-0071 response letter (not in the manuscript),
+circular-mountain runs L = 1, 10, 100 km: surface flow — meridional wind perturbation
+v' shaded (v_e = 0, so v' = v), streamlines of (u, v), topography as dashed contours at
+h = 1, 5, 9 m (r = 3L, L, L/3).
+
+Runs: the ny = 257 production series (dy = 0.16 L) that Sec. 6e / panel d of
+surface_gwd_sensitivity.py is built on — pmap_circle_ny257_MW_{001,010}km and, for
+L = 100 km, the converged long run pmap_circle_ny257_long_MW_100km. The versions from
+the original ny = 33 series (dy = 1.28 L) are kept in mapy/data/pmap/ as
+surface_streamlines_circle_ny33.png (one row) and surface_streamlines_circle_2row.png
+(two rows; bottom row: w' at z = 10 km).
 
 The surface row uses the z = 0 output slice, which is the LOWEST MODEL LEVEL k = 0
 of the terrain-following (btf) grid: it hugs the terrain (zcr - h < 0.01 m
@@ -38,7 +43,8 @@ import cmaps
 plt.style.use(str(SRC_DIR / "latex_default.mplstyle"))
 
 FOLDER = Path("/work/bd0620/b309199/linear-mws")
-SIMS = ["pmap_circle_MW_001km", "pmap_circle_MW_010km", "pmap_circle_MW_100km"]
+SIMS = ["pmap_circle_ny257_MW_001km", "pmap_circle_ny257_MW_010km",
+        "pmap_circle_ny257_long_MW_100km"]
 HALFWIDTHS_M = [1e3, 1e4, 1e5]
 LABELS = ["L = 1$\\,$km", "L = 10$\\,$km", "L = 100$\\,$km"]
 
@@ -50,15 +56,11 @@ ZOOM_L = 10.0
 VLEV = np.array([-8, -4, -2, -1, -0.5, 0.5, 1, 2, 4, 8]) * 1e-2
 VLEV_TICKS = np.array([-8, -2, -0.5, 0.5, 2, 8]) * 1e-2
 V_CBAR_LABEL = "v$'$ / m$\\,$s$^{-1}$"
-
-W_ZIDX = 1
-WLEV = np.array([-8, -4, -2, -1, -0.5, 0.5, 1, 2, 4, 8]) * 1e-3
-WLEV_TICKS = np.array([-8, -2, -0.5, 0.5, 2, 8]) * 1e-3
-W_CBAR_LABEL = "w$'$ / m$\\,$s$^{-1}$"
-W_SCALE = [1, 1, 10]
+CBAR_PANEL_FRAC = 0.85
 
 TOPO_LEVELS_M = [1.0, 5.0, 9.0]
 N_SEEDS = 13
+SEED_YMAX_L = 7.5
 
 OUTDIR = SRC_DIR.parent / "data" / "pmap"
 FIG_NAME = "surface_streamlines_circle.png"
@@ -67,6 +69,8 @@ FIG_NAME = "surface_streamlines_circle.png"
 def load_slice(sim, halfwidth, zidx):
     """Return one z-index xy slice, zoomed to |x|, |y| <= ZOOM_L * L."""
     ds = xr.open_dataset(FOLDER / sim / "slices_z.nc").isel(z=zidx, time=TIDX)
+    if "uvelx" in ds:
+        ds = ds.rename({"uvelx": "u", "uvely": "v", "uvelz": "w"})
     lim = ZOOM_L * halfwidth
     ds = ds.sel(x=slice(-lim, lim), y=slice(-lim, lim))
     return ds.load()
@@ -78,13 +82,23 @@ def streamline_displacement(ds):
     return np.max(np.abs(dy))
 
 
-def print_diagnostics(sim, halfwidth, ds, ds_up):
+def streamline_excursion(ds):
+    """Max lateral excursion |running integral of (v/u) dx| anywhere inside the zoom window."""
+    f = ds.v.values / ds.u.values
+    xx = ds.x.values.astype(np.float64)
+    cum = np.concatenate(
+        [np.zeros((f.shape[0], 1)),
+         np.cumsum(0.5 * (f[:, 1:] + f[:, :-1]) * np.diff(xx), axis=1)], axis=1)
+    return np.max(np.abs(cum))
+
+
+def print_diagnostics(sim, halfwidth, ds):
     v = ds.v.values
     zcr = ds.zcr.values
     r = np.hypot(*np.meshgrid(ds.x.values, ds.y.values))
     h = H0 / (1.0 + (r / halfwidth) ** 2)
     dmax = streamline_displacement(ds)
-    w_up = ds_up.w.values
+    dexc = streamline_excursion(ds)
     print(f"{sim}:")
     print(f"  slice level above terrain: max(zcr - h) = {np.max(zcr - h):.4f} m "
           f"(lowest model level k = 0 = surface; first interior level at 50 m)")
@@ -93,8 +107,8 @@ def print_diagnostics(sim, halfwidth, ds, ds_up):
     print(f"  north/south asymmetry max(v')/|min(v')| = {v.max() / abs(v.min()):.2f}")
     print(f"  max streamline displacement across the window: {dmax:.2f} m "
           f"= {dmax / halfwidth:.5f} L")
-    print(f"  w' at z = {float(ds_up.z) / 1e3:.0f} km: "
-          f"[{w_up.min():+.5f}, {w_up.max():+.5f}] m/s")
+    print(f"  max streamline excursion inside the window: {dexc:.2f} m "
+          f"= {dexc / halfwidth:.5f} L")
     print(f"  meridional sampling of the mountain: dy = {float(ds.y[1] - ds.y[0]):.0f} m "
           f"= {float(ds.y[1] - ds.y[0]) / halfwidth:.2f} L")
 
@@ -138,25 +152,21 @@ def add_topo_contours(ax, xkm, ykm, lkm):
 def main():
     cmap_v = cmaps.get_wave_cmap()
     norm_v = BoundaryNorm(boundaries=VLEV, ncolors=cmap_v.N, clip=True)
-    cmap_w = cmaps.get_wave_cmap()
-    norm_w = BoundaryNorm(boundaries=WLEV, ncolors=cmap_w.N, clip=True)
 
-    fig, axes = plt.subplots(
-        2, 3, figsize=(12, 8.2), layout="constrained", sharex="col", sharey="col")
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4.3), layout="constrained")
 
-    contf_v = contf_w = None
+    contf_v = None
     for i, (sim, halfwidth, label) in enumerate(zip(SIMS, HALFWIDTHS_M, LABELS)):
         ds = load_slice(sim, halfwidth, 0)
-        ds_up = load_slice(sim, halfwidth, W_ZIDX)
-        print_diagnostics(sim, halfwidth, ds, ds_up)
+        print_diagnostics(sim, halfwidth, ds)
 
         xkm, ykm = uniform_axes_km(ds)
         lkm = halfwidth / 1e3
 
-        ax = axes[0, i]
+        ax = axes[i]
         contf_v = ax.contourf(
             xkm, ykm, ds.v.values, cmap=cmap_v, norm=norm_v, levels=VLEV, extend="both")
-        seeds_y = np.linspace(ykm[0], ykm[-1], N_SEEDS + 2)[1:-1]
+        seeds_y = np.linspace(-SEED_YMAX_L, SEED_YMAX_L, N_SEEDS) * lkm
         seeds = np.column_stack([np.full_like(seeds_y, xkm[0] * 0.98), seeds_y])
         ax.streamplot(
             xkm, ykm, ds.u.values, ds.v.values, start_points=seeds,
@@ -164,27 +174,15 @@ def main():
             arrowsize=0.7)
         add_topo_contours(ax, xkm, ykm, lkm)
         style_panel(ax, lkm, "abc"[i], label,
-                    show_ylabel=(i == 0), show_xlabel=False)
-
-        ax = axes[1, i]
-        zkm_up = float(ds_up.z) / 1e3
-        contf_w = ax.contourf(
-            xkm, ykm, W_SCALE[i] * ds_up.w.values, cmap=cmap_w, norm=norm_w,
-            levels=WLEV, extend="both")
-        add_topo_contours(ax, xkm, ykm, lkm)
-        label_w = f"z = {zkm_up:.0f}$\\,$km"
-        if W_SCALE[i] != 1:
-            label_w += f", w$' \\times$ {W_SCALE[i]}"
-        style_panel(ax, lkm, "def"[i], label_w,
                     show_ylabel=(i == 0), show_xlabel=True)
 
-    cbar_v = fig.colorbar(contf_v, ax=axes[0, :], location="right", shrink=0.9,
-                          pad=0.01, ticks=VLEV_TICKS, label=V_CBAR_LABEL, extend="both")
-    cbar_w = fig.colorbar(contf_w, ax=axes[1, :], location="right", shrink=0.9,
-                          pad=0.01, ticks=WLEV_TICKS, label=W_CBAR_LABEL, extend="both")
-    for cbar in (cbar_v, cbar_w):
-        cbar.formatter.set_powerlimits((0, 0))
-        cbar.formatter.set_useMathText(True)
+    cax = axes[-1].inset_axes(
+        [1.05, 0.5 * (1.0 - CBAR_PANEL_FRAC), 0.05, CBAR_PANEL_FRAC])
+    cbar_v = fig.colorbar(contf_v, cax=cax, ticks=VLEV_TICKS, label=V_CBAR_LABEL,
+                          extend="both")
+    cbar_v.formatter.set_powerlimits((0, 0))
+    cbar_v.formatter.set_useMathText(True)
+    cbar_v.ax.yaxis.set_offset_position("left")
 
     OUTDIR.mkdir(parents=True, exist_ok=True)
     fpath = OUTDIR / FIG_NAME

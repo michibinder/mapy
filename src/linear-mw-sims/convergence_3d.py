@@ -46,10 +46,13 @@ LKEYS = ["075km", "100km", "125km", "150km"]
 FAMILIES = {
     "ridge": ("pmap_ld_MW_%s", "1d"),
     "circle": ("pmap_circle_ny257_MW_%s", "2d"),
+    "circle_long": ("pmap_circle_ny257_long_MW_%s", "2d"),
     "bell": ("pmap_bell_ny257_MW_%s", "2d"),
 }
-FAM_COLOR = {"ridge": "grey", "circle": "#133C55", "bell": "#808000"}
-FAM_LABEL = {"ridge": "2D ridge", "circle": "circular Agnesi", "bell": "circular bell"}
+FAM_COLOR = {"ridge": "grey", "circle": "#133C55", "circle_long": "#58A4B0",
+             "bell": "#808000"}
+FAM_LABEL = {"ridge": "2D ridge", "circle": "Agnesi (3456 steps)",
+             "circle_long": "Agnesi (6912 steps)", "bell": "Bell (3456 steps)"}
 
 CONV_CSV = DATA_DIR / "convergence_3d.csv"
 FIG_NAME = "convergence_3d.png"

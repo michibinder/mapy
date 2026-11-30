@@ -54,7 +54,7 @@ from scipy.special import k0, k1
 
 import matplotlib.pyplot as plt
 from matplotlib.legend_handler import HandlerTuple
-from matplotlib.ticker import AutoMinorLocator
+from matplotlib.ticker import AutoMinorLocator, FuncFormatter
 
 SRC_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC_DIR))
@@ -77,7 +77,10 @@ FLAVORS = {
                + [f"pmap_dy_MW_{k}" for k in LKEYS[2:]],
     "pmap_circle_ny129": ["pmap_circle_ny129_MW_010km", "pmap_circle_ny129_MW_025km"],
     "pmap_bell_ny129": ["pmap_bell_ny129_MW_010km"],
-    "pmap_circle_ny257": [f"pmap_circle_ny257_MW_{k}" for k in LKEYS],
+    # L = 100/125 km were re-run with 6912 steps (2x); at 3456 steps they were not
+    # stationary (see convergence_3d.py) -- each case is used at its converged length
+    "pmap_circle_ny257": [f"pmap_circle_ny257{'_long' if k in ('100km', '125km') else ''}"
+                          f"_MW_{k}" for k in LKEYS],
     "pmap_bell_ny257": [f"pmap_bell_ny257_MW_{k}" for k in LKEYS],
 }
 FLAVORS_2D = ("pmap_circle", "pmap_circle_ny129", "pmap_bell_ny129",
@@ -436,9 +439,8 @@ def plot_figure(df, dfana, panel_d_ridge=True):
                  r"$h_0$: 10$\,$m vs. 100$\,$m",
                  r"$\mathcal{O}$(D$_\mathrm{y}$)$=\mathcal{O}$(D$_\mathrm{x}$) vs. "
                  r"D$_\mathrm{y}\, \ll \,$D$_\mathrm{x}$",
-                 r"2D-ridge vs. circular mountain" if panel_d_ridge
-                 else r"Circular mountain: Agnesi vs. bell"]
-    xtick_labels_top = ["xx", "xx", "0.01", "0.1", "1", "xx"]
+                 r"2D ridge vs. 3D axisymmetric mountains" if panel_d_ridge
+                 else r"3D axisymmetric mountains"]
     for i, ax in enumerate(axes.flatten()):
         ax.text(0.035, 0.91, ax_labels[i], transform=ax.transAxes,
                 bbox={"boxstyle": "round", "lw": 0.67,
@@ -454,25 +456,29 @@ def plot_figure(df, dfana, panel_d_ridge=True):
                        l_agnesi, l_bell, l_mj],
                       [r"$MF_\mathrm{x,ang,circ}^\mathrm{3D}$",
                        r"$GWD_\mathrm{circ}^\mathrm{3D}$",
-                       "circular Agnesi", "circular bell", "M & J (1992)"],
+                       "Agnesi (Phillips, 1984)", "Bell (Smith, 1980)",
+                       "Bell (M & J, 1992)"],
                       handler_map={tuple: HandlerTuple(ndivide=None, pad=0.4)},
                       handlelength=2.0, loc="lower center", frameon=False,
                       fontsize=10)
         else:
             ax.legend(handlelength=1.5, loc="lower center", frameon=False,
                       fontsize=10)
-        if i < 2:
-            ax_t = ax.secondary_xaxis("top")
-            xticks = ax_t.get_xticks()
-            ax_t.set_xticks(xticks)
-            ax_t.set_xticklabels(xtick_labels_top)
-            ax_t.set_xlabel(r"$L \, |f| \, u_e^{-1}$")
-            ax_t.tick_params(which="both", labelright=False)
-            ax_t.minorticks_off()
 
     ax0.set_ylim([0, 1.12])
     ax0.set_xlim([3e-1, 2.8e2])
     ax0.set_xscale("log")
+
+    # top axis = L |f| / u_e = (L N / u_e) * f / N; built from a transform (not fixed
+    # labels) and only AFTER the parent is log-scaled -- a secondary axis created while
+    # the parent is still linear loses its ticks when the scale changes
+    ratio = FCOR / N
+    for ax in (ax0, ax1):
+        ax_t = ax.secondary_xaxis("top", functions=(lambda x: x * ratio,
+                                                    lambda x: x / ratio))
+        ax_t.set_xlabel(r"$L \, |f| \, u_e^{-1}$")
+        ax_t.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        ax_t.minorticks_off()
     ax0.set_ylabel(r"$F\,$($\rho_0 \, N \, u_e \, h_0^2$)$^{-1}$ / -")
     ax2.set_ylabel(r"$F\,$($\rho_0 \, N \, u_e \, h_0^2$)$^{-1}$ / -")
     for ax in (ax1, ax3):
