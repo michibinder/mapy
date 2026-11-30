@@ -31,11 +31,12 @@ LOGDIR=$MAPY_ROOT/plot_logs
 # -----------------------------------------------------------------------------
 
 if [ "$#" -lt 2 ]; then
-    echo "Usage: $0 VAR SIMULATION [notest] [ZKM] [--xlid=KM|cubeN]" >&2
+    echo "Usage: $0 VAR SIMULATION [notest] [ZKM] [--xlid=KM|cubeN] [--clev=VAR:MAX,...]" >&2
     exit 1
 fi
 VAR=$1
 SIM=$2
+SIMNAME=$(basename "$SIM")
 NOTEST=${3:-}
 ZKM=${4:-}
 ZKM_ARG=""
@@ -49,7 +50,7 @@ mkdir -p "$LOGDIR"
 
 sbatch <<EOF
 #!/bin/bash
-#SBATCH --job-name=plot_${SIM}_${VAR}
+#SBATCH --job-name=plot_${SIMNAME}_${VAR}
 #SBATCH --partition=$SB_PARTITION
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -57,8 +58,8 @@ sbatch <<EOF
 #SBATCH --mem=240G
 #SBATCH --time=02:00:00
 #SBATCH --account=$SB_ACCOUNT
-#SBATCH --output=$LOGDIR/plot_${SIM}_${VAR}_%j.out
-#SBATCH --error=$LOGDIR/plot_${SIM}_${VAR}_%j.out
+#SBATCH --output=$LOGDIR/plot_${SIMNAME}_${VAR}_%j.out
+#SBATCH --error=$LOGDIR/plot_${SIMNAME}_${VAR}_%j.out
 
 set -e
 $SB_MODULES
