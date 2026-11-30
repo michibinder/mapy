@@ -418,10 +418,13 @@ def render_frame(args):
     gw_xz = gw_field(dsy, it, "y", jy, variant, dx_m)
     ax_a.pcolormesh(x, zk, gw_xz.T, cmap=gw_cmap, vmin=-gw_clim, vmax=gw_clim, rasterized=True)
     th_xz = dsy.theta_total.isel(time=it, y=jy).values
-    cs_th = ax_a.contour(x, zk, th_xz.T, levels=ISENTROPES, colors="dimgray", linewidths=0.35)
     lab_lev, lab_pts = isentrope_label_points(th_xz, x, zk)
+    plain_lev = [lev for lev in ISENTROPES if lev not in lab_lev]
+    if plain_lev:
+        ax_a.contour(x, zk, th_xz.T, levels=plain_lev, colors="dimgray", linewidths=0.35)
     if lab_pts:
-        ax_a.clabel(cs_th, lab_lev, manual=lab_pts, fontsize=6, fmt="%g K")
+        cs_lab = ax_a.contour(x, zk, th_xz.T, levels=lab_lev, colors="dimgray", linewidths=0.35)
+        ax_a.clabel(cs_lab, manual=lab_pts, fontsize=6, fmt="%g K")
     zda = dsy.zcr.isel(y=jy)
     if "time" in zda.dims:
         zda = zda.isel(time=1)
@@ -535,7 +538,7 @@ def render_frame(args):
 def main():
     global T0_UTC
     sim = sys.argv[1]
-    t0 = sim_reftime(sim)
+    t0 = os.environ.get("DYN_T0_UTC") or sim_reftime(sim)
     if t0 is not None:
         T0_UTC = t0
     print(f"[i] T0 (UTC of model_time 0): {T0_UTC}", flush=True)
