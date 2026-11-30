@@ -16,6 +16,7 @@ Changes vs the original:
 
 import os
 
+import dask
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -23,6 +24,10 @@ import xarray as xr
 g = 9.80665
 Rd = 287.06
 Re = 6371229
+Q_VIRTUAL = 0.609133
+LAPSE_RATE = 0.0065
+FIELD_DIMS = ["time", "level", "latitude", "longitude"]
+P_ATTRS = {"long_name": "Pressure", "units": "Pa", "standard_name": "air_pressure"}
 FILE_ML_COEFF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "era5-ml-coeff.csv")
 
 
@@ -38,13 +43,21 @@ def _normalize(ds):
     return ds.transpose("time", "level", "latitude", "longitude")
 
 
+def virtual_temperature(ds):
+    """Virtual temperature from t and q, the dry t when q is absent."""
+    return ds["t"] * (1.0 + Q_VIRTUAL * ds["q"]) if "q" in ds else ds["t"].copy()
+
+
 def compute_z_level(ds, p_half):
     """Compute geopotential at all full levels from t/q/lnsp (ECMWF recipe).
+
+    Without q the dry temperature is used (skips the virtual-temperature correction;
+    ~10 m cumulative height error, negligible for the uniform target grids here).
 
     https://confluence.ecmwf.int/display/CKB/ERA5%3A+compute+pressure+and+geopotential+on+model+levels%2C+geopotential+height+and+geometric+height
     """
     z_h = ds["z"][:, 0, :, :].copy()
-    ds["t_moist"] = ds["t"] * (1.0 + 0.609133 * ds["q"])
+    ds["t_moist"] = virtual_temperature(ds)
 
     for i in range(136, 0, -1):
         ph_levplusone = p_half[:, i + 1, :, :].values
@@ -66,33 +79,62 @@ def compute_z_level(ds, p_half):
     return ds
 
 
+def upward_columns(da, it):
+    """Time index it of a model-level field as float64 (level, lat, lon), lowest model level first."""
+    return da.values[it, ::-1].astype(np.float64)
+
+
+def interp_columns(z_new, zp, fps):
+    """np.interp of every column of each fp(zp) onto z_new along axis 0 (zp ascending), vectorised;
+    bit-identical to np.interp, held end values included."""
+    z = z_new.reshape((-1,) + (1,) * (zp.ndim - 1))
+    j = np.zeros(z.shape[:1] + zp.shape[1:], dtype=np.intp)
+    for zk in zp:
+        j += zk <= z
+    j = np.clip(j - 1, 0, len(zp) - 2)
+    z0 = np.take_along_axis(zp, j, axis=0)
+    dz = np.take_along_axis(zp, j + 1, axis=0) - z0
+    offset = z - z0
+    below, above = z < zp[0], z >= zp[-1]
+    out = []
+    for fp in fps:
+        f0 = np.take_along_axis(fp, j, axis=0)
+        inner = (np.take_along_axis(fp, j + 1, axis=0) - f0) / dz * offset + f0
+        out.append(np.where(below, fp[0], np.where(above, fp[-1], inner)))
+    return out
+
+
+def extrapolated_t_p(z, zp, t, tv, p):
+    """t and p below the lowest full level (LAPSE_RATE) and p above the top one (isothermal), both
+    hydrostatic with the end level's virtual temperature tv and q held."""
+    t_below = t[0] + LAPSE_RATE * np.maximum(zp[0] - z, 0.0)
+    p_below = p[0] * (t_below / t[0]) ** (g * t[0] / (Rd * LAPSE_RATE * tv[0]))
+    p_above = p[-1] * np.exp(-g * np.maximum(z - zp[-1], 0.0) / (Rd * tv[-1]))
+    return t_below, p_below, p_above
+
+
 def interp_ds_vertically(ds, z_new, alt_var, vars):
-    """Interpolate model-level fields column-wise to the uniform height grid z_new."""
-    for var in vars:
-        shape = np.shape(ds[vars[0]].values)
-        data = np.zeros((shape[0], len(z_new), shape[2], shape[3]))
-        for t in range(0, shape[0]):
-            for lat in range(0, shape[2]):
-                for lon in range(0, shape[3]):
-                    data[t, :, lat, lon] = np.interp(
-                        z_new,
-                        ds[alt_var].values[t, ::-1, lat, lon],
-                        ds[var].values[t, ::-1, lat, lon],
-                    )
-        if var == vars[0]:
-            ds_new = xr.Dataset(
-                {var: (["time", "level", "latitude", "longitude"], data, ds[var].attrs)},
-                coords={
-                    "time": ds["time"],
-                    "level": z_new,
-                    "latitude": ds["latitude"],
-                    "longitude": ds["longitude"],
-                },
-                attrs=ds.attrs,
-            )
-        else:
-            ds_new[var] = (["time", "level", "latitude", "longitude"], data, ds[var].attrs)
-    return ds_new
+    """Interpolate model-level fields column-wise to the height grid z_new; outside the source column
+    t and p are extrapolated by extrapolated_t_p, the other fields keep their end values."""
+    tv = virtual_temperature(ds)
+    nt = ds.sizes["time"]
+    data = {var: np.empty((nt, len(z_new), ds.sizes["latitude"], ds.sizes["longitude"])) for var in vars}
+    z = z_new[:, None, None]
+    for it in range(nt):
+        zp = upward_columns(ds[alt_var], it)
+        fields = dict(zip(vars, interp_columns(z_new, zp, [upward_columns(ds[var], it) for var in vars])))
+        t_below, p_below, p_above = extrapolated_t_p(
+            z, zp, upward_columns(ds["t"], it), upward_columns(tv, it), upward_columns(ds["p"], it))
+        below, above = z < zp[0], z > zp[-1]
+        if "t" in fields:
+            fields["t"] = np.where(below, t_below, fields["t"])
+        if "p" in fields:
+            fields["p"] = np.where(below, p_below, np.where(above, p_above, fields["p"]))
+        for var in vars:
+            data[var][it] = fields[var]
+    coords = {"time": ds["time"], "level": z_new, "latitude": ds["latitude"], "longitude": ds["longitude"]}
+    return xr.Dataset({var: (FIELD_DIMS, data[var], ds[var].attrs) for var in vars}, coords=coords,
+                      attrs=ds.attrs)
 
 
 def _prepare_one(ds, ml_coeff, z_new, vars, alt_var):
@@ -112,6 +154,7 @@ def _prepare_one(ds, ml_coeff, z_new, vars, alt_var):
 
     i = np.arange(0, 137)
     ds["p"] = ds["t"].copy()
+    ds["p"].attrs = dict(P_ATTRS)
     ds["p"][:, i, :, :] = (p_half[:, i + 1, :, :].values + p_half[:, i, :, :].values) / 2
 
     vars = [v for v in vars if v in ds]
@@ -151,7 +194,8 @@ def prepare_ml_int(
 
     parts = []
     with xr.open_dataset(file_ml) as ds_raw, xr.open_dataset(file_ml_p) as dsp_raw:
-        ds_all = _normalize(ds_raw.merge(dsp_raw))
+        xr.align(ds_raw, dsp_raw, join="exact", exclude=["level"])
+        ds_all = _normalize(ds_raw.merge(dsp_raw, join="outer"))
         nt = ds_all.sizes["time"]
         step = nt if time_chunk is None else int(time_chunk)
 
@@ -167,7 +211,7 @@ def prepare_ml_int(
             del block
             parts.append(part)
 
-    with xr.open_mfdataset(parts, combine="by_coords") as ds_int:
+    with dask.config.set(scheduler="synchronous"), xr.open_mfdataset(parts, combine="by_coords") as ds_int:
         ds_int.to_netcdf(file_ml_int)
     for part in parts:
         os.remove(part)

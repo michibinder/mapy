@@ -1,7 +1,8 @@
 """Build the 3D transient background for the ERA5-nested PMAP (sam) runs.
 
 3D counterpart of build_background_1d.py: for every boundary-condition timestamp it blends
-ERA5 (lower atmosphere) with JAWARA (mesosphere), balances the state, interpolates onto the
+ERA5 (lower atmosphere) with JAWARA (mesosphere; JAWARA_FILE = None -> ERA5_FILE alone, e.g. an
+IFS -ml-int file, covers the column), balances the state, interpolates onto the
 run's terrain-following grid, and writes PMAP-readable input files:
 
     <outdir>/input_<N>.nc   one per timestamp, dims (time=1, x, y, z), float32,
@@ -14,6 +15,7 @@ Pipeline per timestamp (all on a uniform working z grid, PMAP-local Cartesian x/
      (winds rotated from geographic east/north to grid components via numerically computed
      local basis vectors -- exact for the conformal Lambert projection);
   2. vertical blend ERA5 -> JAWARA with a 5th-order smooth ramp over BLEND_KM (knob);
+     pressure = source p at PRESSURE_ANCHOR_M, integrated up and down through the blended T;
   3. balancing (BALANCE_MODE knob):
        "adjust_theta" (default) -- keep the blended winds, apply the MINIMAL mass-field
            correction restoring f0-thermal-wind consistency: the data state is already
@@ -43,6 +45,7 @@ series runs sequentially:
     /home/b/b309199/venvs/post-venv/bin/python build_background_3d.py [N_ONLY]
 optional N_ONLY = build only input_<N_ONLY>.nc (quick test: N_ONLY=0).
 """
+import functools
 import os
 import sys
 from pathlib import Path
@@ -61,34 +64,23 @@ import xarray as xr
 # differs. transfer_era5_jawara_levante_to_jupiter.sh mirrors the Levante tree to JUPITER.
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
 BASE = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
+SCRATCH = Path("/e/scratch/gwturb/binder5") if ON_JUPITER else Path("/scratch/b/b309199")
 
-# CASE SWITCH -- sam_180616 BLOCK-MEAN OROGRAPHY rebuild (2026-08-09).
-#
-# The orography was coarsened from GLO-90 by block MAXIMUM, i.e. an envelope orography:
-# peak 3311 -> 2447 m and ridge cells 1555 -> 1271 m (-18.3%) when rebuilt with block-mean,
-# with the terrain amplitude ratio 0.74-0.80 across the wave-forcing lambda_x bands. That
-# excess forced every run to gravity-wave saturation at 36-44 km, where CORAL sits at
-# 0.58-0.80, so the wave broke ~12 km too low, collapsed its own duct by ~50 m/s at
-# 44-52 km and reached the observed 56 km peak with half the amplitude.
-#
-# zcr is TERRAIN-FOLLOWING, so the new orography needs its own GRID_FILE (4 km dummy
-# sam_180616_4km_dummy_z120_meanorog -> build_gridfile_zcr.py) and its own BC inputs; PMAP
-# interpolates nothing on read. Everything else is byte-identical to the wblend set:
-# same z120/nz541 vertical grid, same BLEND_M (40,60) / BLEND_M_WIND (30,50).
-#
-# OUTDIR is a NEW directory so the block-max set stays intact for the comparison.
-# Only the 21 UTC window this time: N_FILES 13 = input_0..12 = 06-16T21:00..06-17T09:00,
-# which is exactly the 12 h run's `time_dependent_bc.nstep: 12`. (The block-max set has 28
-# files because it also fed the 03/09 UTC start-time ensemble; not needed here.)
-ERA5_FILE = str(BASE / "data/era5-data/sam3d_180616-ml-int.nc")
-JAWARA_FILE = str(BASE / "mapy/data/jawara/jawara_sam_180616.nc")
-GRID_FILE = str(BASE / "mapy/data/pmap-topos/sam_4000m_1100x900_meanorog_z120.nc")
-OUTDIR = str(BASE / "data/nests/sam_180616_era5_input_z120_meanorog_wblend_21utc")
-T0_UTC = "2018-06-16T21:00"
-N_FILES = 13
-DT_BC_S = 3600.0
+ERA5_FILE = str(SCRATCH / "ifs-data/ifs_iceland_t106_26112112-ml-int.nc")
+JAWARA_FILE = None
+GRID_FILE = str(BASE / "mapy/data/pmap-topos/iceland_0800m_2020x1924_meanorog_z90.nc")
+OUTDIR = str(SCRATCH / "nests/iceland_800m_ifs26112112_t106")
+T0_UTC = "2026-11-25T15:00"
+N_FILES = 15
+DT_BC_S = 10800.0
 
 # --- previous case settings, kept for switching back ---------------------------------
+# sam_180616, block-MEAN orography, 13 files (ANGLE0 -55, WRITE_RVAPOUR True, WORK_ZTOP 128 km):
+#   ERA5_FILE = ".../data/era5-data/sam3d_180616-ml-int.nc"
+#   JAWARA_FILE = ".../mapy/data/jawara/jawara_sam_180616.nc"
+#   GRID_FILE = ".../mapy/data/pmap-topos/sam_4000m_1100x900_meanorog_z120.nc"
+#   OUTDIR = ".../data/nests/sam_180616_era5_input_z120_meanorog_wblend_21utc"
+#   T0_UTC = "2018-06-16T21:00"; N_FILES = 13
 # sam_180616, block-MAX orography, 28 files (21 UTC + the 03/09 UTC ensemble windows):
 #   GRID_FILE = ".../sam_4000m_1100x900_fullorog_z120.nc"
 #   OUTDIR = ".../data/nests/sam_180616_era5_input_z120_beta_moist_wblend_21utc"
@@ -195,9 +187,11 @@ if os.environ.get("BG3D_GAUSSIANS"):
 # the single-knob form stays the FIRST entry, so earlier variants reproduce exactly
 if STRATOPAUSE_DT_K != 0.0:
     TEMP_GAUSSIANS = [(STRATOPAUSE_DT_K, STRATOPAUSE_Z0_M, STRATOPAUSE_SIGMA_M)] + TEMP_GAUSSIANS
-print(f"[cfg] BLEND_M {BLEND_M[0]/1e3:.0f}-{BLEND_M[1]/1e3:.0f} km, "
-      f"BLEND_M_WIND {(BLEND_M_WIND or BLEND_M)[0]/1e3:.0f}-{(BLEND_M_WIND or BLEND_M)[1]/1e3:.0f} km, "
-      f"T-Gaussians " + (", ".join(f"+{a:.1f}K@{z/1e3:.1f}km/s{g/1e3:.1f}"
+print("[cfg] " + (f"BLEND_M {BLEND_M[0]/1e3:.0f}-{BLEND_M[1]/1e3:.0f} km, "
+                  f"BLEND_M_WIND {(BLEND_M_WIND or BLEND_M)[0]/1e3:.0f}-"
+                  f"{(BLEND_M_WIND or BLEND_M)[1]/1e3:.0f} km, " if JAWARA_FILE
+                  else "no JAWARA (ERA5_FILE covers the column), ")
+      + "T-Gaussians " + (", ".join(f"+{a:.1f}K@{z/1e3:.1f}km/s{g/1e3:.1f}"
                                   for a, z, g in TEMP_GAUSSIANS) or "none"), flush=True)
 print(f"[cfg] OUTDIR {OUTDIR} | pressure anchor {PRESSURE_ANCHOR_M / 1e3:.1f} km", flush=True)
 print(f"[cfg] ERA5 {ERA5_FILE} | JAWARA {JAWARA_FILE} | GRID {GRID_FILE} | "
@@ -215,7 +209,7 @@ BALANCE_MODE = "adjust_theta"
 # residual shrinks to the meridian-convergence/curvature part.
 CORIOLIS_MODE = "betaplane"
 OMEGA2 = 1.4584e-4
-ANGLE0 = -55.0
+ANGLE0 = 61.8
 RADIUS_SPHERE = 6368.0e3
 F0 = OMEGA2 * np.sin(np.deg2rad(ANGLE0))
 BETA0 = OMEGA2 * np.cos(np.deg2rad(ANGLE0)) / RADIUS_SPHERE
@@ -224,12 +218,12 @@ UVELZ_CONST = 0.0
 WRITE_AMBIENT_WINDS = True
 
 # Water vapour: interpolate ERA5 specific humidity q -> vapour mixing ratio r = q/(1-q),
-# tapered to zero across the ERA5->JAWARA blend (the mesosphere is dry; JAWARA carries no q).
+# tapered to zero across the ERA5->JAWARA blend when JAWARA is used (it carries no q).
 # Written as `rvapour` (PMAP's TimeDependentBC.rvapour_varname_in_file default) ALONGSIDE the
 # unchanged, dry-balanced theta/density/exner -- so a moist run's dynamical state equals the
 # dry beta run's exactly, plus vapour. The mass field is NOT re-derived for virtual-temperature
 # effects (q <~ 2% -> <2% density bias, which the model relaxes away in the first steps).
-WRITE_RVAPOUR = True
+WRITE_RVAPOUR = False
 
 # Static-stability floor applied to the balanced theta (adjust_theta mode): N2 >= N2_MIN
 # everywhere, enforced by an upward sweep. 0 disables. Tropospheric N2 ~ 1e-4, mesospheric
@@ -257,14 +251,9 @@ TW_BL_TAPER_M = (2000.0, 5000.0)
 # negative before.
 TW_TOP_TAPER_M = (70000.0, 85000.0)
 
-# Working grid must span the run's zcr: 128 km for the sam_180616 grid (was 90 km). ERA5
-# stops at its own z_top (80 km) and source_to_work clamps above it, but the ERA5 blend
-# weight is exactly 0 above BLEND_M[1]=60 km, so nothing of that clamp survives; JAWARA
-# carries 60-128 km on its own (cutout valid to 139.6 km).
+# Working grid must span the run's zcr; source_to_work clamps above the source top.
 WORK_DZ = 100.0
-WORK_ZTOP = 128000.0   # unchanged on purpose: must SPAN the run's zcr, and
-                       # 128 km leaves margin above the new 120 km model top (JAWARA is
-                       # valid to 139.6 km, so the extra 8 km costs nothing but safety).
+WORK_ZTOP = 90000.0
 
 G, RD, CP, P0 = 9.80616, 287.05, 1004.0, 1.0e5
 KAPPA = RD / CP
@@ -333,10 +322,11 @@ class HorizontalInterp:
         self.flip = lat_src[0] > lat_src[-1]
         if self.flip:
             lat_src = lat_src[::-1]
-        lon_t = np.mod(lon_tgt, 360.0)
-        lon_s = np.mod(lon_src, 360.0)
+        lon_s = np.unwrap(lon_src, period=360.0)
         if not np.all(np.diff(lon_s) > 0):
-            raise ValueError("source longitudes not monotonic after mod 360")
+            raise ValueError("source longitudes not monotonic after unwrapping")
+        mid = 0.5 * (lon_s[0] + lon_s[-1])
+        lon_t = mid + np.mod(np.asarray(lon_tgt, dtype=np.float64) - mid + 180.0, 360.0) - 180.0
 
         la = np.clip(lat_tgt, lat_src[0], lat_src[-1])
         lo = np.clip(lon_t, lon_s[0], lon_s[-1])
@@ -562,11 +552,13 @@ def to_zcr(field_work, zcr, dz):
 # main
 # ======================================================================================
 def load_sources(grid):
-    """Open ERA5/JAWARA, build interpolators + the shared working-grid level mapping."""
+    """Open ERA5 and the optional JAWARA (None without JAWARA_FILE), build interpolators + working grid."""
     era = xr.open_dataset(ERA5_FILE)
-    jaw = xr.open_dataset(JAWARA_FILE)
     hi_e = HorizontalInterp(era.latitude.values, era.longitude.values, grid.lat, grid.lon)
-    hi_j = HorizontalInterp(jaw.latitude.values, jaw.longitude.values, grid.lat, grid.lon)
+    jaw = hi_j = None
+    if JAWARA_FILE:
+        jaw = xr.open_dataset(JAWARA_FILE)
+        hi_j = HorizontalInterp(jaw.latitude.values, jaw.longitude.values, grid.lat, grid.lon)
     z_work = np.arange(0.0, WORK_ZTOP + WORK_DZ / 2, WORK_DZ)
     return era, jaw, hi_e, hi_j, z_work
 
@@ -585,7 +577,19 @@ def source_to_work(ds, hi, varname, tstamp, z_work, grid_shape):
 
 
 def blend_weight(z_work, blend_m):
+    """ERA5 -> JAWARA ramp weight on the working grid; zero everywhere for blend_m None (no JAWARA)."""
+    if blend_m is None:
+        return np.zeros(len(z_work), dtype=np.float32)
     return tf((z_work - blend_m[0]) / (blend_m[1] - blend_m[0])).astype(np.float32)
+
+
+def stacked_field(name, w, era, jaw, hi_e, hi_j, tstamp, z_work, grid_shape):
+    """ERA5 field on the working grid, blended into JAWARA with weight w when JAWARA is loaded."""
+    field = source_to_work(era, hi_e, name, tstamp, z_work, grid_shape)
+    if jaw is not None:
+        field *= 1 - w
+        field += w * source_to_work(jaw, hi_j, name, tstamp, z_work, grid_shape)
+    return field
 
 
 def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
@@ -595,13 +599,12 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     dz = WORK_DZ
     grid_dx = float(grid.x_m[1] - grid.x_m[0])
 
-    w_t = blend_weight(z_work, BLEND_M)
-    w_u = blend_weight(z_work, BLEND_M_WIND or BLEND_M)
+    blends = (BLEND_M, BLEND_M_WIND or BLEND_M) if jaw is not None else (None, None)
+    w_t, w_u = (blend_weight(z_work, b) for b in blends)
+    stacked = functools.partial(stacked_field, era=era, jaw=jaw, hi_e=hi_e, hi_j=hi_j,
+                                tstamp=tstamp, z_work=z_work, grid_shape=shape)
 
-    t_e = source_to_work(era, hi_e, "t", tstamp, z_work, shape)
-    t_j = source_to_work(jaw, hi_j, "t", tstamp, z_work, shape)
-    t_blend = (1 - w_t) * t_e + w_t * t_j
-    del t_e, t_j
+    t_blend = stacked("t", w_t)
 
     # Parametric stratopause sharpening -- see the CONFIG block. Applied HERE, i.e. after
     # the ERA5->JAWARA blend but BEFORE hydrostatic_columns / balance_adjust_*, so exner,
@@ -625,14 +628,8 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
                 flush=True,
             )
 
-    ue = source_to_work(era, hi_e, "u", tstamp, z_work, shape)
-    uj = source_to_work(jaw, hi_j, "u", tstamp, z_work, shape)
-    u_geo = (1 - w_u) * ue + w_u * uj
-    del ue, uj
-    ve = source_to_work(era, hi_e, "v", tstamp, z_work, shape)
-    vj = source_to_work(jaw, hi_j, "v", tstamp, z_work, shape)
-    v_geo = (1 - w_u) * ve + w_u * vj
-    del ve, vj
+    u_geo = stacked("u", w_u)
+    v_geo = stacked("v", w_u)
     u, v = grid.rotate_wind(u_geo, v_geo)
     del u_geo, v_geo
 
@@ -707,8 +704,8 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     out["zcr"] = (("x", "y", "z"), grid.zcr)
     out.attrs.update(
         valid_time_utc=str(tstamp), balance_mode=BALANCE_MODE, coriolis_mode=CORIOLIS_MODE,
-        blend_m=str(BLEND_M), blend_m_wind=str(BLEND_M_WIND or BLEND_M),
-        f0=float(F0), pressure_anchor_m=float(PRESSURE_ANCHOR_M), era5=ERA5_FILE, jawara=JAWARA_FILE, grid=GRID_FILE,
+        blend_m=str(blends[0]), blend_m_wind=str(blends[1]),
+        f0=float(F0), pressure_anchor_m=float(PRESSURE_ANCHOR_M), era5=ERA5_FILE, jawara=str(JAWARA_FILE), grid=GRID_FILE,
     )
     Path(OUTDIR).mkdir(parents=True, exist_ok=True)
     fname = f"{OUTDIR}/input_{n}.nc"
