@@ -40,7 +40,8 @@ mkdir -p "$LOGDIR"
 #                           and each already writes 23 GB per file.
 #   BG3D_JOBSUFFIX          appended to the job name, to tell concurrent variants apart
 ENV_EXPORTS=""
-for v in BG3D_OUTDIR BG3D_BLEND_M BG3D_BLEND_M_WIND \
+for v in BG3D_ERA5_FILE BG3D_JAWARA_FILE BG3D_GRID_FILE BG3D_T0_UTC BG3D_N_FILES \
+         BG3D_OUTDIR BG3D_BLEND_M BG3D_BLEND_M_WIND BG3D_PRESSURE_ANCHOR_M \
          BG3D_STRATOPAUSE_DT_K BG3D_STRATOPAUSE_Z0_M BG3D_STRATOPAUSE_SIGMA_M; do
     if [ -n "${!v:-}" ]; then
         ENV_EXPORTS="${ENV_EXPORTS}export $v='${!v}'"$'\n'

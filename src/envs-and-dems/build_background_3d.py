@@ -29,7 +29,7 @@ Pipeline per timestamp (all on a uniform working z grid, PMAP-local Cartesian x/
            pole-subtropics contrast and drives exner negative aloft -- see the function
            docstring.)
        "adjust_wind" -- keep the blended thermodynamics: hydrostatic integration of exner
-           from the ERA5 surface pressure + blended T per column, then replace the winds by
+           from the ERA5 pressure at PRESSURE_ANCHOR_M + blended T per column, then replace the winds by
            the geostrophic wind of that mass field with constant F0. Ageostrophic flow
            (jet streaks, fronts) is lost; wind errors ~ (f_local-F0)/F0 where the real
            atmosphere was balanced.
@@ -159,6 +159,7 @@ STRATOPAUSE_SIGMA_M = 8e3
 # NB gradient blending (integrating the blended lapse rate) was tested and is WORSE -- it
 # accumulates ERA5's bad lapse rate: -9.6 K at 45 km vs the value blend's -7.0.
 TEMP_GAUSSIANS = []
+PRESSURE_ANCHOR_M = 5000.0
 
 # --- environment overrides ------------------------------------------------------------
 # Mirrors the PMAP_EXCLUDE / PMAP_DEPENDENCY placeholder pattern of rpmap-jupiter.sh: the
@@ -174,9 +175,15 @@ def _env_pair(name, default):
     return (float(lo), float(hi))
 
 
+ERA5_FILE = os.environ.get("BG3D_ERA5_FILE", ERA5_FILE)
+JAWARA_FILE = os.environ.get("BG3D_JAWARA_FILE", JAWARA_FILE)
+GRID_FILE = os.environ.get("BG3D_GRID_FILE", GRID_FILE)
+T0_UTC = os.environ.get("BG3D_T0_UTC", T0_UTC)
+N_FILES = int(os.environ.get("BG3D_N_FILES", N_FILES))
 OUTDIR = os.environ.get("BG3D_OUTDIR", OUTDIR)
 BLEND_M = _env_pair("BG3D_BLEND_M", BLEND_M)
 BLEND_M_WIND = _env_pair("BG3D_BLEND_M_WIND", BLEND_M_WIND)
+PRESSURE_ANCHOR_M = float(os.environ.get("BG3D_PRESSURE_ANCHOR_M", PRESSURE_ANCHOR_M))
 STRATOPAUSE_DT_K = float(os.environ.get("BG3D_STRATOPAUSE_DT_K", STRATOPAUSE_DT_K))
 STRATOPAUSE_Z0_M = float(os.environ.get("BG3D_STRATOPAUSE_Z0_M", STRATOPAUSE_Z0_M))
 STRATOPAUSE_SIGMA_M = float(os.environ.get("BG3D_STRATOPAUSE_SIGMA_M", STRATOPAUSE_SIGMA_M))
@@ -192,7 +199,9 @@ print(f"[cfg] BLEND_M {BLEND_M[0]/1e3:.0f}-{BLEND_M[1]/1e3:.0f} km, "
       f"BLEND_M_WIND {(BLEND_M_WIND or BLEND_M)[0]/1e3:.0f}-{(BLEND_M_WIND or BLEND_M)[1]/1e3:.0f} km, "
       f"T-Gaussians " + (", ".join(f"+{a:.1f}K@{z/1e3:.1f}km/s{g/1e3:.1f}"
                                   for a, z, g in TEMP_GAUSSIANS) or "none"), flush=True)
-print(f"[cfg] OUTDIR {OUTDIR}", flush=True)
+print(f"[cfg] OUTDIR {OUTDIR} | pressure anchor {PRESSURE_ANCHOR_M / 1e3:.1f} km", flush=True)
+print(f"[cfg] ERA5 {ERA5_FILE} | JAWARA {JAWARA_FILE} | GRID {GRID_FILE} | "
+      f"T0 {T0_UTC} | N_FILES {N_FILES}", flush=True)
 
 # "adjust_theta" (default) | "adjust_wind" | "none"  -- see module docstring.
 BALANCE_MODE = "adjust_theta"
@@ -379,13 +388,36 @@ def hydrostatic_ref(t_ref, psurf_ref, dz):
     return p, t_ref / exner, exner
 
 
-def hydrostatic_columns(t3d, psurf2d, dz):
-    """Column-wise hydrostatic integration (vectorized over x, y) -> p(x,y,z)."""
+def anchor_index(dz):
+    """Working-grid level of PRESSURE_ANCHOR_M, which must lie on that grid."""
+    index = int(round(PRESSURE_ANCHOR_M / dz))
+    if abs(index * dz - PRESSURE_ANCHOR_M) > 1e-6 * dz:
+        raise ValueError(f"PRESSURE_ANCHOR_M {PRESSURE_ANCHOR_M} is not a multiple of the working dz {dz}")
+    return index
+
+
+def anchor_pressure(ds, hi, tstamp):
+    """Source pressure at PRESSURE_ANCHOR_M on the model points; fails if that height is below source ground."""
+    z_src = ds["level"].values.astype(np.float64)
+    k = int(np.clip(np.searchsorted(z_src, PRESSURE_ANCHOR_M, side="right") - 1, 1, len(z_src) - 2))
+    p = ds["p"].sel(time=tstamp).isel(level=[k - 1, k, k + 1]).transpose("level", "latitude", "longitude").values.astype(np.float64)
+    if not (p[1] < p[0]).all():
+        raise RuntimeError(f"source terrain reaches PRESSURE_ANCHOR_M = {PRESSURE_ANCHOR_M} m; raise the anchor")
+    wz = (PRESSURE_ANCHOR_M - z_src[k]) / (z_src[k + 1] - z_src[k])
+    return hi(np.exp((1.0 - wz) * np.log(p[1]) + wz * np.log(p[2])))
+
+
+def hydrostatic_columns(t3d, p_anchor2d, dz):
+    """Column-wise hydrostatic integration up and down from the anchor level -> p(x,y,z)."""
+    ka = anchor_index(dz)
     p = np.empty_like(t3d)
-    p[:, :, 0] = psurf2d
-    for k in range(1, t3d.shape[2]):
+    p[:, :, ka] = p_anchor2d
+    for k in range(ka + 1, t3d.shape[2]):
         integrand = 0.5 * (1.0 / t3d[:, :, k - 1] + 1.0 / t3d[:, :, k])
         p[:, :, k] = p[:, :, k - 1] * np.exp(-G / RD * dz * integrand)
+    for k in range(ka - 1, -1, -1):
+        integrand = 0.5 * (1.0 / t3d[:, :, k + 1] + 1.0 / t3d[:, :, k])
+        p[:, :, k] = p[:, :, k + 1] * np.exp(G / RD * dz * integrand)
     return p
 
 
@@ -408,7 +440,7 @@ def div_faces(gx, gy, dx, dy):
     return (fx[1:] - fx[:-1]) / dx + (fy[:, 1:] - fy[:, :-1]) / dy
 
 
-def balance_adjust_theta(u, v, t_blend, psurf, df2d, grid_dx, dz):
+def balance_adjust_theta(u, v, t_blend, p_anchor, df2d, grid_dx, dz):
     """Keep winds; adjust (theta, exner, density) to f0-thermal-wind via a MINIMAL
     correction of the data state.
 
@@ -431,12 +463,13 @@ def balance_adjust_theta(u, v, t_blend, psurf, df2d, grid_dx, dz):
     N2 >= N2_MIN swept upward before the integration.
     """
     nz = u.shape[2]
-    p_data = hydrostatic_columns(t_blend.astype(np.float64), psurf, dz)
+    p_data = hydrostatic_columns(t_blend.astype(np.float64), p_anchor, dz)
     pi_data = ((p_data / P0) ** KAPPA).astype(np.float32)
+    psurf_mean = float(p_data[:, :, 0].mean())
     del p_data
     theta = (t_blend / pi_data)
     t_ref = t_blend.mean(axis=(0, 1)).astype(np.float64)
-    _, th_ref, _ = hydrostatic_ref(t_ref, float(np.mean(psurf)), dz)
+    _, th_ref, _ = hydrostatic_ref(t_ref, psurf_mean, dz)
 
     z_work = np.arange(nz) * dz
     taper = tf((z_work - TW_BL_TAPER_M[0]) / (TW_BL_TAPER_M[1] - TW_BL_TAPER_M[0])) * (
@@ -490,9 +523,9 @@ def balance_adjust_theta(u, v, t_blend, psurf, df2d, grid_dx, dz):
     return theta, pi, rho
 
 
-def balance_adjust_wind(t_blend, psurf, grid_dx, dz):
+def balance_adjust_wind(t_blend, p_anchor, grid_dx, dz):
     """Keep thermodynamics; replace winds by the F0-geostrophic wind of the mass field."""
-    p = hydrostatic_columns(t_blend, psurf, dz)
+    p = hydrostatic_columns(t_blend, p_anchor, dz)
     pi = (p / P0) ** KAPPA
     theta = t_blend / pi
     rho = p / (RD * t_blend)
@@ -505,9 +538,9 @@ def balance_adjust_wind(t_blend, psurf, grid_dx, dz):
     return theta, pi, rho, u, v
 
 
-def balance_none(t_blend, psurf, dz):
+def balance_none(t_blend, p_anchor, dz):
     """Column hydrostatics only."""
-    p = hydrostatic_columns(t_blend, psurf, dz)
+    p = hydrostatic_columns(t_blend, p_anchor, dz)
     pi = (p / P0) ** KAPPA
     return t_blend / pi, pi, p / (RD * t_blend)
 
@@ -603,7 +636,7 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     u, v = grid.rotate_wind(u_geo, v_geo)
     del u_geo, v_geo
 
-    psurf = hi_e(era["p"].sel(time=tstamp).isel(level=0).values)
+    p_anchor = anchor_pressure(era, hi_e, tstamp)
 
     if BALANCE_MODE == "adjust_theta":
         f_real = (OMEGA2 * np.sin(np.deg2rad(grid.lat))).astype(np.float32)
@@ -614,13 +647,13 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
             f_model = np.full_like(f_real, np.float32(F0))
         else:
             raise ValueError(f"unknown CORIOLIS_MODE {CORIOLIS_MODE}")
-        theta, pi, rho = balance_adjust_theta(u, v, t_blend, psurf, f_model - f_real, grid_dx, dz)
+        theta, pi, rho = balance_adjust_theta(u, v, t_blend, p_anchor, f_model - f_real, grid_dx, dz)
         del t_blend
     elif BALANCE_MODE == "adjust_wind":
-        theta, pi, rho, u, v = balance_adjust_wind(t_blend, psurf, grid_dx, dz)
+        theta, pi, rho, u, v = balance_adjust_wind(t_blend, p_anchor, grid_dx, dz)
         del t_blend
     elif BALANCE_MODE == "none":
-        theta, pi, rho = balance_none(t_blend, psurf, dz)
+        theta, pi, rho = balance_none(t_blend, p_anchor, dz)
         del t_blend
     else:
         raise ValueError(f"unknown BALANCE_MODE {BALANCE_MODE}")
@@ -675,7 +708,7 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     out.attrs.update(
         valid_time_utc=str(tstamp), balance_mode=BALANCE_MODE, coriolis_mode=CORIOLIS_MODE,
         blend_m=str(BLEND_M), blend_m_wind=str(BLEND_M_WIND or BLEND_M),
-        f0=float(F0), era5=ERA5_FILE, jawara=JAWARA_FILE, grid=GRID_FILE,
+        f0=float(F0), pressure_anchor_m=float(PRESSURE_ANCHOR_M), era5=ERA5_FILE, jawara=JAWARA_FILE, grid=GRID_FILE,
     )
     Path(OUTDIR).mkdir(parents=True, exist_ok=True)
     fname = f"{OUTDIR}/input_{n}.nc"
