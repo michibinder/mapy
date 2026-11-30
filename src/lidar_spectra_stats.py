@@ -33,6 +33,7 @@ Mount Darwin, cube 1 = Rio Grande). x-axis follows ``base.SPECTRUM_XAXIS``.
 
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import xarray as xr
@@ -48,7 +49,7 @@ from matplotlib.colors import Normalize
 
 import lidar_obs_model_compare as base
 
-plt.style.use("/work/bd0620/b309199/mapy/src/latex_default.mplstyle")
+plt.style.use(str(Path(__file__).resolve().parent / "latex_default.mplstyle"))
 
 # base.MODEL_SIM defaults to the old darwin_240718_400m_r1 run; override to the current production run
 # (or pass a jobname as argv[1]) so the ensemble stats match the compare / cube-animation figures.

@@ -70,6 +70,7 @@ from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
 
 import cmaps
+from plt_helper import obs_resolution
 from filter import butterworth_filter
 
 HERE = Path(__file__).resolve().parent
@@ -306,7 +307,9 @@ CASES = {
         "obs_stamp": "20240718-2136",
         "t0_utc": dt.datetime(2024, 7, 18, 20, 0),
         "big_brother": ("PMAP 4 km bb (z90, aniso SGS, wind-blend)", SCRATCH / "darwin_dear_aniso"),
-        "child": ("PMAP 800 m (child)", SCRATCH / "_no_child_for_this_bb"),
+        # 400 m nest driven by THIS bb (job 1291257, COMPLETED the full 7h50m = the bb
+        # cube's 47 x 600 s of valid coverage), physics matched to the parent
+        "child": ("PMAP 400 m (child)", SCRATCH / "darwin_400m_nest_aniso"),
         "xlim_utc": (dt.datetime(2024, 7, 18, 20, 0), dt.datetime(2024, 7, 19, 4, 0)),
         "out": "coral_obs_sims_curtains_240718_aniso.png",
     },
@@ -515,12 +518,6 @@ def load_input_lidar(input_dir, off_km=(0.0, 0.0)):
     return np.array(times), zu, uni
 
 
-def obs_resolution(res):
-    """(temporal window [s], vertical window [m]) encoded in a product name like 'T15Z900'."""
-    t_min, _, z_m = res.upper().lstrip("T").partition("Z")
-    return float(t_min) * 60.0, float(z_m)
-
-
 def match_lidar_sampling(src, res_t_s, res_z_m):
     """Box-car the model column to CORAL's effective resolution, on its own grid.
 
@@ -641,6 +638,8 @@ def build_sources(case, obs, obs_res, off_km, match):
     ch_label, ch_dir = case["child"]
     o_times, o_z, o_temp = obs
     _, off_label = offset_tag(off_km)
+    m = re.search(r"\d+(?:\.\d+)?\s*[km]?m", ch_label)
+    ch_res = m.group(0) if m else "nest"
 
     sources = [{"label": "ERA5 + JAWARA (input)", "short": "input", "color": PROF_COLORS[0]},
                # `label` still carries the full setup description (used in the profile
@@ -648,7 +647,9 @@ def build_sources(case, obs, obs_res, off_km, match):
                # go in the figure caption, not on the panel
                {"label": bb_label, "panel": "PMAP bb (4 km)", "short": "4 km bb",
                 "color": PROF_COLORS[1]},
-               {"label": ch_label, "panel": "PMAP child (800 m)", "short": "800 m child",
+               # the nest resolution is read off the case's own child label (800 m for the
+               # sam chain, 400 m for darwin), so panel/legend never contradict the run
+               {"label": ch_label, "panel": f"PMAP child ({ch_res})", "short": f"{ch_res} child",
                 "color": PROF_COLORS[2]},
                {"label": f"CORAL {obs_res} ({o_times[0]:%d %b %Y})", "short": "CORAL",
                 "color": PROF_COLORS[3]}]

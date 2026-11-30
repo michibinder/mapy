@@ -65,7 +65,7 @@ import matplotlib.pyplot as plt
 
 import lidar_obs_model_compare as base
 
-plt.style.use("/work/bd0620/b309199/mapy/src/latex_default.mplstyle")
+plt.style.use(str(Path(__file__).resolve().parent / "latex_default.mplstyle"))
 
 # detection-mode keyword anywhere on the CLI (default "level") -- three DISTINCT approaches:
 #   level = ONE altitude level: per-level windowed peak-trough of raw T (no background, no box;

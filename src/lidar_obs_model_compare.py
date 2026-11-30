@@ -26,7 +26,6 @@ import numpy as np
 import xarray as xr
 from scipy import signal
 from scipy.ndimage import uniform_filter1d, maximum_filter1d, minimum_filter1d
-from scipy.interpolate import RegularGridInterpolator
 
 import matplotlib
 matplotlib.use("Agg")
@@ -37,6 +36,8 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 
 from cmcrameri import cm
+
+import plt_helper
 
 # site detection: JUPITER (JSC) vs Levante (DKRZ)
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
@@ -85,8 +86,8 @@ MATCH_LIDAR_SAMPLING = True
 MATCH_LIDAR_REGRID = True
 LIDAR_TIME_RES_S = 120.0
 LIDAR_VERT_RES_M = 900.0
-LIDAR_GRID_TIME_S = 30.0
-LIDAR_GRID_VERT_M = 100.0
+LIDAR_GRID_TIME_S = plt_helper.LIDAR_GRID_TIME_S
+LIDAR_GRID_VERT_M = plt_helper.LIDAR_GRID_VERT_M
 
 TEMP_CLIM = (195.0, 270.0)
 TEMP_CMAP = "turbo"
@@ -332,20 +333,8 @@ def match_lidar_grid_and_sampling(temperature, times, z):
     Cost: the regrid + running average act on a ~O(200x190) array (a few ms); run time is dominated
     by reading the cube column from disk, so this step adds essentially nothing.
     """
-    target_t = np.arange(times[0], times[-1] + 1e-6, LIDAR_GRID_TIME_S)
-    z_lo = np.ceil(z.min() / LIDAR_GRID_VERT_M) * LIDAR_GRID_VERT_M
-    z_hi = np.floor(z.max() / LIDAR_GRID_VERT_M) * LIDAR_GRID_VERT_M
-    target_z = np.arange(z_lo, z_hi + 1e-6, LIDAR_GRID_VERT_M)
-
-    interp = RegularGridInterpolator((times, z), temperature, bounds_error=False, fill_value=None)
-    grid_t, grid_z = np.meshgrid(target_t, target_z, indexing="ij")
-    grid = interp((grid_t, grid_z))
-
-    n_time = max(1, int(round(LIDAR_TIME_RES_S / LIDAR_GRID_TIME_S)))
-    n_vert = max(1, int(round(LIDAR_VERT_RES_M / LIDAR_GRID_VERT_M)))
-    grid = uniform_filter1d(grid, size=n_time, axis=0, mode="nearest")
-    grid = uniform_filter1d(grid, size=n_vert, axis=1, mode="nearest")
-    return grid, target_t, target_z
+    return plt_helper.match_lidar_grid(temperature, times, z, LIDAR_TIME_RES_S, LIDAR_VERT_RES_M,
+                                       LIDAR_GRID_TIME_S, LIDAR_GRID_VERT_M)
 
 
 def draw_column(fig, axes, time_numeric, z, temperature, line_colors,
