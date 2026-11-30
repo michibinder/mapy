@@ -10,6 +10,7 @@ documents its own usage in its header. Logs go to `mapy/plot_logs/`.
 | `rtrack_pmap.sh` | `src/cube_track.py` | vortex-feature tracking animation |
 | `rprof_pmap.sh` | `src/cube_track_profile.py` | vertical-profile vortex tracking |
 | `rdyn_pmap.sh` | `src/dyn_overview.py` | 9-panel dynamics-overview animation |
+| `rinput_pmap.sh` | `src/anim_input_levels.py` | six-panel BC input vs model z-slice animation |
 | `rbuild_background3d.sh` | `src/envs-and-dems/build_background_3d.py` | ERA5+JAWARA → PMAP nest input files |
 | `rera5_process.sh` | `src/envs-and-dems/download_era5_ml.py process` | ERA5 model-level → height interpolation |
 | `rnest_pmap.sh` | `pmaputils.preprocessing.nesting` (external pmap-utils package) | big-brother cube → little-brother BC input files |
