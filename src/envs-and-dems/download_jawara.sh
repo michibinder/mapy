@@ -22,6 +22,10 @@
 set -euo pipefail
 
 BASE="https://jawara.nipr.ac.jp"
+STALL_BYTES_PER_S=10240
+STALL_S=300
+MAX_TRIES=20
+RETRY_WAIT_S=120
 LOGIN_URL="$BASE/_server?id=src_lib_common_lib_actions_ts--login_action&name=%2Fhome%2Fjawara%2Fsrc%2Flib%2Fcommon_lib_actions.ts%3Ftsr-directive-use-server%3D"
 
 if [ -d /e/project1/gwturb ]; then
@@ -53,7 +57,7 @@ login() {
 }
 
 fetch() {
-    curl -fSL -b "$JAR" -C - --retry 5 --retry-delay 30 \
+    curl -fSL -b "$JAR" -C - --speed-limit "$STALL_BYTES_PER_S" --speed-time "$STALL_S" \
         -o "$out.part" "$BASE/api/jawara/$fname"
 }
 
@@ -62,7 +66,7 @@ login
 ym=$START
 while [ "$ym" -le "$END" ]; do
     y=${ym:0:4}; m=$((10#${ym:4:2}))
-    page=$(curl -sS -m 60 -b "$JAR" "$BASE/download/$y/$m/")
+    page=$(curl -fsS -m 60 --retry 5 --retry-delay 30 -b "$JAR" "$BASE/download/$y/$m/")
     IFS=',' read -ra vlist <<< "$VARS"
     for v in "${vlist[@]}"; do
         fname=$(grep -oE "p/stream[0-9.]+/$ym/asm/$v[0-9]{4}\.nc" <<< "$page" | head -1 || true)
@@ -77,11 +81,17 @@ while [ "$ym" -le "$END" ]; do
         fi
         echo "$ym $v: downloading $fname"
         login
-        if ! fetch; then
-            echo "$ym $v: fetch failed -- refreshing session and retrying"
+        tries=1
+        until fetch; do
+            if [ "$tries" -ge "$MAX_TRIES" ]; then
+                echo "ERROR: $ym $v: giving up after $tries attempts, rerun to resume" >&2
+                exit 1
+            fi
+            echo "$(date '+%F %T') $ym $v: attempt $tries failed or stalled -- resuming in ${RETRY_WAIT_S}s"
+            tries=$((tries + 1))
+            sleep "$RETRY_WAIT_S"
             login
-            fetch
-        fi
+        done
         if file "$out.part" | grep -qi 'hdf5\|netcdf'; then
             mv "$out.part" "$out"
         else
