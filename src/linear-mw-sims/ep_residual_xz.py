@@ -730,6 +730,11 @@ def _six_fields(L_km, norm, average=True):
     return out
 
 
+def _six_xlim(L, x):
+    """Plotted x range of one six-panel column: SIX_XLIM_L in units of L, or the whole section when it is None."""
+    return (SIX_XLIM_L[0] * L, SIX_XLIM_L[1] * L) if SIX_XLIM_L else (float(x[0]), float(x[-1]))
+
+
 def plot_six(norm="abs", fig_path=None, average=True):
     from matplotlib.colors import BoundaryNorm
     tag = {"abs": "", "F0": "_F0", "peak": "_pct"}[norm] + ("" if average else "_col")
@@ -746,7 +751,7 @@ def plot_six(norm="abs", fig_path=None, average=True):
         print(f"  L = {L} km: F0 = {F['F0'] * 1e6:.2f}, peak surface flux = {F['Fpeak'] * 1e6:.1f} uW m-2 "
               f"(ratio {F['Fpeak'] / F['F0']:.1f}); max|R_rot| = {np.max(np.abs(F['R_rot'][z < HSPONGE_KM])):.3g}, "
               f"max|R_nr| = {np.max(np.abs(F['R_nr'][z < HSPONGE_KM])):.3g} (plot units)")
-        xlim = (SIX_XLIM_L[0] * L, SIX_XLIM_L[1] * L) if SIX_XLIM_L else (float(x[0]), float(x[-1]))
+        xlim = _six_xlim(L, x)
         for row, q in enumerate(("R_rot", "R_nr")):
             ax = axes[row, i]
             contf = ax.contourf(x, z, F[q], levels=levels, cmap=cmap, norm=bnorm, extend="both")
@@ -805,7 +810,8 @@ def stats_six():
         x, z, n0, n1 = F["x"], F["z"], F["n0"], F["n1"]
         s_ = slice(n0, n1)
         zi = z < HSPONGE_KM
-        win = np.outer(zi, (x >= SIX_XLIM_L[0] * L) & (x <= SIX_XLIM_L[1] * L))
+        xlo, xhi = _six_xlim(L, x)
+        win = np.outer(zi, (x >= xlo) & (x <= xhi))
         quiet = np.outer(zi, (x < -25 * L) & (x > F["x_edges"][0] + 2 * L))
         print(f"\n=== L = {L} km: F0 = {F['F0'] * 1e6:.2f} uW m-2, A0 = {F['A0'] * 1e6:.1f} uW m-2, window ({SIX_KIND}) {F['w']:.1f} km, "
               f"noise floor (rms <R_rot> in the quiet upstream region) = {np.sqrt(np.mean(F['R_rot'][quiet]**2)):.2f} uW m-2, "

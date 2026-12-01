@@ -415,7 +415,7 @@ def linear_ratio(L, u0=10.0, N=0.01, f=1.0e-4, zkm=None, t_run=None, x_window=No
             keep &= cgz * t_run >= z
         if x_window is not None:
             keep &= z * cgx / cgz <= x_window
-    return float(np.trapz(ground[keep], k[keep]) / np.trapz(flux, k))
+    return float(np.trapezoid(ground[keep], k[keep]) / np.trapezoid(flux, k))
 
 
 def table():
