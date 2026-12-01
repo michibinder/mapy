@@ -81,7 +81,7 @@ def drag_series(sim):
     fp = f"{FOLDER}/{sim}"
     with open(f"{fp}/config.yml") as f:
         cfg = yaml.safe_load(f)
-    dx = (cfg["xmax"] - cfg["xmin"]) / cfg["nx"]
+    dx = (cfg["xmax"] - cfg["xmin"]) / (cfg["nx"] - 1)
     cp_r = cfg["constants"]["gamma"] / (cfg["constants"]["gamma"] - 1.0)
     amp = cfg["define_orography"]["args"]["amplitude"]
     n0 = int(cfg["absorber"]["widthx"] / dx) if cfg["absorber"]["xboundaries"] else 0

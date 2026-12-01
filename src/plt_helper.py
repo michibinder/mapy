@@ -580,29 +580,7 @@ def preprocess_pmap_tstep(fpath, t, slices={"x": 0, "y": 0, "z": [0]}, dimorder=
 
 
 def preprocess_pmap(fpath, t=-1, slices={"x": 0, "y": 0, "z": [0]}):
-    with open(os.path.join(fpath, "config.yml"), 'r') as stream:
-        cfg = yaml.safe_load(stream)
-        ## TODO: check dx
-        cfg['dx'] = (cfg['xmax'] - cfg['xmin']) / cfg['nx']
-        cfg['dy'] = (cfg['ymax'] - cfg['ymin']) / cfg['ny']
-        cfg['dz'] = (cfg['zmax'] - cfg['zmin']) / cfg['nz']
-        
-        cfg['constants']['R'] = cfg['constants']['Ravo']*cfg['constants']['Rbol']
-        cfg['constants']['Rd'] = 1000 * cfg['constants']['R'] / cfg['constants']['Rmd']
-        cfg['constants']['cpd'] = cfg['constants']['gamma'] / (cfg['constants']['gamma'] - 1.0) * cfg['constants']['Rd']
-        cfg['constants']['Rd_cpd'] = cfg['constants']['Rd'] / cfg['constants']['cpd']
-        
-        # TODO
-        cfg['constants']['cap'] = cfg['constants']['Rd'] / cfg['constants']['cpd']
-        
-        # ds.attrs['cp']=3.5*ds.rg # Earth
-        # ds.attrs['cap']=ds.rg/ds.cp
-        # ds.attrs['cap']=ds.rg/ds.cp
-        
-        # cfg['ambient_fields']['velocity_x']
-        # cfg['define_orography']['args']
-        # cfg['constants']['fcoriolis0']
-        # cfg['constants']['angle0']
+    cfg = _load_pmap_cfg(fpath)
 
     ## XZ
     # TODO: Add slice index if needed
@@ -657,22 +635,7 @@ def preprocess_pmap(fpath, t=-1, slices={"x": 0, "y": 0, "z": [0]}):
 
 
 def preprocess_pmap_3D(sim, folder, t=4):
-    with open(os.path.join(folder,sim, "config.yml"), 'r') as stream:
-        cfg = yaml.safe_load(stream)
-        ## TODO: check dx
-        cfg['dx'] = (cfg['xmax'] - cfg['xmin']) / cfg['nx']
-        cfg['dy'] = (cfg['ymax'] - cfg['ymin']) / cfg['ny']
-        cfg['dz'] = (cfg['zmax'] - cfg['zmin']) / cfg['nz']
-        
-        cfg['constants']['R'] = cfg['constants']['Ravo']*cfg['constants']['Rbol']
-        cfg['constants']['Rd'] = 1000 * cfg['constants']['R'] / cfg['constants']['Rmd']
-        cfg['constants']['cpd'] = cfg['constants']['gamma'] / (cfg['constants']['gamma'] - 1.0) * cfg['constants']['Rd']
-        cfg['constants']['Rd_cpd'] = cfg['constants']['Rd'] / cfg['constants']['cpd']
-
-        # cfg['ambient_fields']['velocity_x']
-        # cfg['define_orography']['args']
-        # cfg['constants']['fcoriolis0']
-        # cfg['constants']['angle0']
+    cfg = _load_pmap_cfg(os.path.join(folder, sim))
 
     ds  = xr.open_dataset(os.path.join(folder,sim, f"data_{t}.nc"))
     ds0 = xr.open_dataset(os.path.join(folder,sim, f"data_0.nc"))

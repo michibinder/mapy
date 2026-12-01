@@ -74,7 +74,7 @@ PANEL_LABEL_PAD_PT = 8
 def _load_cfg(fpath):
     with open(f"{fpath}/config.yml") as f:
         cfg = yaml.safe_load(f)
-    cfg["dx"] = (cfg["xmax"] - cfg["xmin"]) / cfg["nx"]
+    cfg["dx"] = (cfg["xmax"] - cfg["xmin"]) / (cfg["nx"] - 1)
     R = cfg["constants"]["Ravo"] * cfg["constants"]["Rbol"]
     Rd = 1000 * R / cfg["constants"]["Rmd"]
     cfg["cpd_over_rd"] = (cfg["constants"]["gamma"]
