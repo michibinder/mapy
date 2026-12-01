@@ -48,25 +48,55 @@ trap 'rm -f "$JAR"' EXIT
 login() {
     curl -sS -m 60 -c "$JAR" -o /dev/null \
         --data-urlencode "userid=$JAWARA_USER" \
-        --data-urlencode "password=$JAWARA_PASS" \
-        "$LOGIN_URL"
-    if ! grep -q . "$JAR"; then
-        echo "ERROR: login returned no session cookie (wrong credentials?)" >&2
-        exit 1
-    fi
+        --data-urlencode "password@"<(printf '%s' "$JAWARA_PASS") \
+        "$LOGIN_URL" || return 1
+    grep -qE '^#HttpOnly_|^[^#]' "$JAR"
+}
+
+list_month() {
+    page=$(curl -fsS -m 60 -b "$JAR" "$BASE/download/$y/$m/")
+}
+
+keep_netcdf_part() {
+    case "$(head -c 4 "$out.part" | od -An -c | tr -d ' \n')" in
+        CDF00[125]|211HDF) return 0 ;;
+    esac
+    echo "$out.part is not netCDF (got $(head -c 200 "$out.part" | tr -d '\0')) -- moved to $out.rejected" >&2
+    mv "$out.part" "$out.rejected"
+    return 1
 }
 
 fetch() {
+    login || return 1
+    if [ -s "$out.part" ]; then keep_netcdf_part || true; fi
     curl -fSL -b "$JAR" -C - --speed-limit "$STALL_BYTES_PER_S" --speed-time "$STALL_S" \
-        -o "$out.part" "$BASE/api/jawara/$fname"
+        -o "$out.part" "$BASE/api/jawara/$fname" || return 1
+    keep_netcdf_part
 }
 
-login
+retry() {
+    local what=$1 tries=1
+    shift
+    until "$@"; do
+        if [ "$tries" -ge "$MAX_TRIES" ]; then
+            echo "ERROR: $what: giving up after $tries attempts, rerun to resume" >&2
+            exit 1
+        fi
+        echo "$(date '+%F %T') $what: attempt $tries failed or stalled -- next attempt in ${RETRY_WAIT_S}s"
+        tries=$((tries + 1))
+        sleep "$RETRY_WAIT_S"
+    done
+}
+
+if ! login; then
+    echo "ERROR: login failed: no session cookie (wrong credentials, or the server is down)" >&2
+    exit 1
+fi
 
 ym=$START
 while [ "$ym" -le "$END" ]; do
     y=${ym:0:4}; m=$((10#${ym:4:2}))
-    page=$(curl -fsS -m 60 --retry 5 --retry-delay 30 -b "$JAR" "$BASE/download/$y/$m/")
+    retry "$ym file list" list_month
     IFS=',' read -ra vlist <<< "$VARS"
     for v in "${vlist[@]}"; do
         fname=$(grep -oE "p/stream[0-9.]+/$ym/asm/$v[0-9]{4}\.nc" <<< "$page" | head -1 || true)
@@ -80,24 +110,8 @@ while [ "$ym" -le "$END" ]; do
             continue
         fi
         echo "$ym $v: downloading $fname"
-        login
-        tries=1
-        until fetch; do
-            if [ "$tries" -ge "$MAX_TRIES" ]; then
-                echo "ERROR: $ym $v: giving up after $tries attempts, rerun to resume" >&2
-                exit 1
-            fi
-            echo "$(date '+%F %T') $ym $v: attempt $tries failed or stalled -- resuming in ${RETRY_WAIT_S}s"
-            tries=$((tries + 1))
-            sleep "$RETRY_WAIT_S"
-            login
-        done
-        if file "$out.part" | grep -qi 'hdf5\|netcdf'; then
-            mv "$out.part" "$out"
-        else
-            echo "ERROR: $out.part is not netCDF (login rejected? got $(head -c 200 "$out.part"))" >&2
-            exit 1
-        fi
+        retry "$ym $v" fetch
+        mv "$out.part" "$out"
     done
     if [ "$m" -eq 12 ]; then ym=$(( (y+1)*100 + 1 )); else ym=$((ym + 1)); fi
 done
