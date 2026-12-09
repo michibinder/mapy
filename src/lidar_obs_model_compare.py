@@ -37,6 +37,7 @@ from matplotlib.colors import Normalize
 
 from cmcrameri import cm
 
+import coral_epot
 import plt_helper
 
 # site detection: JUPITER (JSC) vs Levante (DKRZ)
@@ -246,17 +247,8 @@ def load_obs_lidar():
     Returns the profile times as python datetimes (UTC), the height grid (m above the station) and
     a (time, z) temperature field with the file's 0-fill set to NaN.
     """
-    ds = xr.open_dataset(OBS_FILE, decode_times=False)
-    time_offset = float(ds["time_offset"].values[0])
-    station_height = float(ds["station_height"].values[0])
-    altitude_offset = float(ds["altitude_offset"].values[0])
-
-    unix_s = time_offset + np.asarray(ds["time"].values, dtype=float) / 1000.0
-    z = np.asarray(ds["altitude"].values, dtype=float) + altitude_offset + station_height
-
-    temperature = np.asarray(ds["temperature"].values, dtype=float)
+    unix_s, z, temperature, _ = coral_epot.read_night(OBS_FILE)
     temperature = np.where(temperature == 0.0, np.nan, temperature)
-    ds.close()
 
     epoch = dt.datetime(1970, 1, 1)
     w0 = (dt.datetime.fromisoformat(OBS_WINDOW_UTC[0]) - epoch).total_seconds()
@@ -575,7 +567,7 @@ def main():
         model_label = case["label"] + (" - raw" if mode == "raw" else "")
         fig = build_figure(case["cube"], lidar_xy, model_label)
         suffix = ("" if SPECTRUM_XAXIS == "period_log" else "_freqlin") + ("_rawmodel" if mode == "raw" else "")
-        out = OUTPUT_DIR / f"{MODEL_SIM}_{case['out'].replace('.png', f'{suffix}.png')}"
+        out = OUTPUT_DIR / case['out'].replace('.png', f'{suffix}_{MODEL_SIM}.png')
         fig.savefig(out, dpi=DPI, facecolor="w", bbox_inches="tight")
         plt.close(fig)
         print(f"  wrote {out}  [{time.time() - t0:.1f} s total]")

@@ -70,6 +70,7 @@ from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
 
 import cmaps
+import coral_epot
 from plt_helper import obs_resolution
 from filter import butterworth_filter
 
@@ -409,12 +410,7 @@ def find_obs(stamp, want):
 
 def load_obs(path):
     """CORAL absolute temperature: (times UTC, z m, T(time, z)) with the 0-fill set to NaN."""
-    ds = xr.open_dataset(path, decode_times=False)
-    unix_s = float(ds["time_offset"].values[0]) + np.asarray(ds["time"].values, float) / 1000.0
-    z = (np.asarray(ds["altitude"].values, float)
-         + float(ds["altitude_offset"].values[0]) + float(ds["station_height"].values[0]))
-    temp = np.asarray(ds["temperature"].values, float)
-    ds.close()
+    unix_s, z, temp, _ = coral_epot.read_night(path)
     temp = np.where(temp == 0.0, np.nan, temp)
     times = np.array([dt.datetime(1970, 1, 1) + dt.timedelta(seconds=float(s)) for s in unix_s])
     return times, z, temp

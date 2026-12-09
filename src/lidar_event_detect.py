@@ -32,10 +32,10 @@ measurement-side tube-size estimate to validate against the l2seg peak-trough si
 Run on a PMAP cube it processes an ensemble of stride-sampled columns exactly like
 ``lidar_spectra_stats.py`` (obs-like 2-min/900-m smoothing, T' = T - horizontal cube mean per (z, t))
 and writes ONE combined figure + the event table per cube:
-  * ``<SIM>_lidar_events_cube<N>.png`` -- (a) example ABSOLUTE-temperature curtain (the virtual
+  * ``lidar_events_cube<N>_<SIM>.png`` -- (a) example ABSOLUTE-temperature curtain (the virtual
     lidar view; column pinned per cube via ``EXAMPLE_XY_KM``, else the strongest-event column)
     with events outlined, over (b-e) ensemble histograms + FWHM-vs-swing-time scatter
-  * ``<SIM>_lidar_events_cube<N>.csv``  -- the full event table
+  * ``lidar_events_cube<N>_<SIM>.csv``  -- the full event table
 The detection core ``detect_events(tprime, times, z)`` is measurement-agnostic: the planned CORAL
 extension only needs an obs loader (anomaly from the vertical-Butterworth background as in
 ``lidar_obs_model_compare.py`` for the FWHM; the amplitude/period criteria work on raw T) feeding
@@ -63,6 +63,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+import coral_epot
 import lidar_obs_model_compare as base
 
 plt.style.use(str(Path(__file__).resolve().parent / "latex_default.mplstyle"))
@@ -669,13 +670,7 @@ def load_obs_curtain(path=None):
     curtain), temp_filled (for "t"-mode detection), tprime, err (all [nt, nz]), times_s (since
     00 UTC of the start day), z_m, gap[nt], start_datetime_utc).
     """
-    ds = xr.open_dataset(path if path is not None else OBS_FILE, decode_times=False)
-    unix = float(ds["time_offset"].values[0]) + np.asarray(ds["time"].values, dtype=float) / 1000.0
-    z = np.asarray(ds["altitude"].values, dtype=float) \
-        + float(ds["altitude_offset"].values[0]) + float(ds["station_height"].values[0])
-    temp = np.asarray(ds["temperature"].values, dtype=float)
-    err = np.asarray(ds["temperature_err"].values, dtype=float)
-    ds.close()
+    unix, z, temp, err = coral_epot.read_night(path if path is not None else OBS_FILE)
     err[temp == 0.0] = np.nan
     temp[temp == 0.0] = np.nan
 
@@ -962,7 +957,7 @@ def main():
         print(f"cube {case['cube']}: {tprime.shape[0]} columns -> {n_ev} candidates, "
               f"{n_vort} vortex ({n_vort / tprime.shape[0]:.2f} / column h)  "
               f"[{time.time() - t0:.1f} s]")
-        tag = f"{MODEL_SIM}_lidar_events_cube{case['cube']}{OUT_SUFFIX}"
+        tag = f"lidar_events_cube{case['cube']}{OUT_SUFFIX}_{MODEL_SIM}"
         if n_ev:
             hours = (float(times[-1]) - float(times[0])) / 3600.0
             rate_txt = (f"{n_vort}/{n_ev} vortex, "

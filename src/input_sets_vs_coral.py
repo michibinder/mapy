@@ -50,6 +50,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+import mw_propagation as mw
 from lidar_obs_sims_curtains import (
     LABEL_BOX_CIRCLE, LABEL_BOX_ROUND, OBS_RES, OUTDIR, VERT_CUTOFF_KM, WORK,
     XLBL, XPP, YPP, find_obs, load_input_lidar, load_obs, vertical_primes,
@@ -140,7 +141,7 @@ def background(temp_z, dz_m):
 
 def brunt2(t_bg, z):
     """N^2 = (g/T)(dT/dz + g/cp) on a uniform z grid [m]."""
-    return (G / t_bg) * (np.gradient(t_bg, z) + G / CP)
+    return mw.buoyancy_frequency_sq(t_bg, z, G, CP)
 
 
 def wkb_delta(n2, u, z):

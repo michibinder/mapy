@@ -63,6 +63,7 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from scipy.ndimage import uniform_filter1d
 
+import mw_propagation as mw
 from filter import butterworth_filter
 # single source of truth for paths, the CORAL reader and the virtual-lidar extraction
 from lidar_obs_sims_curtains import (
@@ -162,8 +163,7 @@ def brunt_vaisala_sq(tbg, z_m):
     """N^2 from a background temperature profile: g/T (dT/dz + g/cp), on (time, z)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        dtdz = np.gradient(tbg, z_m, axis=1)
-        return G / tbg * (dtdz + G / CP)
+        return mw.buoyancy_frequency_sq(tbg, z_m, G, CP)
 
 
 def window_mean(field, keep):
