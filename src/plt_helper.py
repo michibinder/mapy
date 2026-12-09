@@ -9,8 +9,10 @@ import os
 import glob
 import re
 import matplotlib.dates as mdates
+import matplotlib.patheffects as pe
 import time
 from datetime import datetime
+from types import SimpleNamespace
 import imageio.v2 as imageio
 
 import numpy as np
@@ -21,6 +23,8 @@ from scipy.ndimage import uniform_filter1d
 from scipy.interpolate import RegularGridInterpolator
 
 import yaml
+
+import filter
 
 # from plteulag.graveyard.waveletFunctions import wave_signif, wavelet
 # from statistics import linear_regression
@@ -46,6 +50,11 @@ TERRAIN_FOLLOWING_TOL_M = 1.0
 PANEL_LABEL_PAD_PT = 8.0
 LIDAR_GRID_TIME_S = 30.0
 LIDAR_GRID_VERT_M = 100.0
+ALIMA_PRODUCT = "T1Z1500"
+ALIMA_ZMIN_KM = 15.0
+ALIMA_VERT_CUTOFF_KM = 15.0
+TRACK_HEADING_WINDOW_S = 30.0
+AIRCRAFT_SYMBOL = "\u2708"
 XLBL = 0.04
 YPP = 0.93
 LABEL_BOX_CIRCLE = {"boxstyle": "circle", "lw": 0.67, "facecolor": "white", "edgecolor": "black"}
@@ -241,6 +250,23 @@ def record_at(times, t):
     return int(np.nanargmin(np.abs(np.asarray(times, dtype=float) - t)))
 
 
+def nearest_record(times, records, t):
+    """The entry of records (indices into times) whose time is nearest t."""
+    return int(records[np.argmin(np.abs(np.asarray(times, dtype=float)[records] - t))])
+
+
+def seconds_on_day(hhmm, t_s, origin="1970-01-01T00:00:00"):
+    """Seconds since origin (UTC) of HH:MM UTC on the day of t_s seconds since origin."""
+    day = str(np.datetime64(origin, "s") + np.timedelta64(int(t_s), "s"))[:10]
+    return float((np.datetime64(f"{day}T{hhmm}") - np.datetime64(origin, "s")) / np.timedelta64(1, "s"))
+
+
+def track_gap(t, trk_t, step):
+    """True for the times t without a track sample (times trk_t) within step of them."""
+    k = np.clip(np.searchsorted(trk_t, t), 1, trk_t.size - 1)
+    return np.minimum(np.abs(trk_t[k] - t), np.abs(t - trk_t[k - 1])) > step
+
+
 def is_terrain_following(zcr, z):
     """True if the physical heights zcr depart from the nominal level heights z by more than TERRAIN_FOLLOWING_TOL_M."""
     return bool(np.any(np.abs(zcr - z) > TERRAIN_FOLLOWING_TOL_M))
@@ -249,6 +275,17 @@ def is_terrain_following(zcr, z):
 def tick_step(span, steps, max_intervals):
     """Smallest of the ascending steps that splits span into at most max_intervals intervals; the largest if none does."""
     return next((s for s in steps if span / s <= max_intervals), steps[-1])
+
+
+def hide_overhanging_xtick_labels(ax, side):
+    """Hide the bottom x tick labels of a drawn axes that reach beyond its spine on the given side ("left" or "right")."""
+    box = ax.get_window_extent()
+    lo, hi = sorted(ax.get_xlim())
+    for tick in ax.xaxis.get_major_ticks():
+        if lo <= tick.get_loc() <= hi:
+            ext = tick.label1.get_window_extent()
+            if ext.x0 < box.x0 if side == "left" else ext.x1 > box.x1:
+                tick.label1.set_visible(False)
 
 
 def obs_resolution(res):
@@ -273,6 +310,80 @@ def match_lidar_grid(field, times, z, res_t_s, res_z_m, grid_t_s=LIDAR_GRID_TIME
     grid = uniform_filter1d(grid, size=n_time, axis=0, mode="nearest")
     grid = uniform_filter1d(grid, size=n_vert, axis=1, mode="nearest")
     return grid, target_t, target_z
+
+
+def lidar_product_curtain(tloc, zcr_km, times_s, sample_dt_s, product, zmin_km, hp_cutoff_s=None,
+                          vertical_cutoff_km=filter.LIDAR_BWF_CUTOFF_KM):
+    """T' (T if vertical_cutoff_km is None) of airborne profiles as the lidar `product` sees it: regrid, running mean, a profile every LIDAR_GRID_TIME_S,
+    optional along-track Butterworth high-pass of period hp_cutoff_s, vertical Butterworth from zmin_km, terrain masked; (field, t [s], z [km])."""
+    res_t_s, res_z_m = obs_resolution(product)
+    grid_m = LIDAR_GRID_VERT_M
+    z_m = np.arange(np.ceil(zcr_km.min() * 1e3 / grid_m) * grid_m, np.floor(zcr_km.max() * 1e3 / grid_m) * grid_m + 1e-6, grid_m)
+    regridded = np.array([np.interp(z_m / 1e3, zcr_km[i], tloc[i]) for i in range(tloc.shape[0])])
+    grid, target_t, target_z = match_lidar_grid(regridded, times_s, z_m, res_t_s, res_z_m, grid_t_s=sample_dt_s)
+    stride = int(round(LIDAR_GRID_TIME_S / sample_dt_s))
+    grid, target_t = grid[::stride], target_t[::stride]
+    if hp_cutoff_s:
+        grid = grid - filter.butterworth_lowpass_axes(grid, LIDAR_GRID_TIME_S, hp_cutoff_s, axes=(0,))
+    z_km = target_z / 1e3
+    if vertical_cutoff_km is None:
+        field = np.where(z_km[None, :] >= zmin_km, grid, np.nan)
+    else:
+        field = filter.ranged_bwf_perturbation(grid, np.broadcast_to(z_km, grid.shape), zmin_km, vertical_cutoff_km)
+    terrain = np.interp(target_t, times_s, zcr_km[:, 0])
+    field[z_km[None, :] < terrain[:, None]] = np.nan
+    return field, target_t, z_km
+
+
+def draw_aircraft(ax, x, y, fontsize, **text_kw):
+    """Mark the aircraft position with the plane symbol (unrotated it points along +x)."""
+    ax.text(x, y, AIRCRAFT_SYMBOL, fontsize=fontsize, fontname='DejaVu Sans', ha='center', va='center', **text_kw)
+
+
+def read_track(path, profile_var="temperature"):
+    """Complete records of a PMAP track.nc: trk_t [s], trk_x, trk_y, trk_alt, trk_zcr [m], trk_wind (u, v at flight
+    level), trk_profile (the profiles of profile_var) and the track_file it names."""
+    with xr.open_dataset(path, decode_times=False) as trk:
+        sel = trk.isel(time=complete_records(path, trk.time.values))
+        t, x, y, alt = (sel[v].values.astype(float) for v in ("time", "x", "y", "altitude"))
+        zcr = sel.zcr.values.astype(float)
+        wind = tuple(np.array([np.interp(a, z, w) for a, z, w in zip(alt, zcr, sel[v].values)])
+                     for v in ("uvelx", "uvely"))
+        return SimpleNamespace(trk_t=t, trk_x=x, trk_y=y, trk_alt=alt, trk_zcr=zcr, trk_wind=wind,
+                               trk_profile=sel[profile_var].values.astype(float),
+                               track_file=trk.attrs.get("track_file", ""))
+
+
+def alima_curtain(track, field, zmin_km=ALIMA_ZMIN_KM, vertical_cutoff_km=ALIMA_VERT_CUTOFF_KM):
+    """ALIMA_PRODUCT curtain of the (time, level) profiles `field` along `track` (read_track): their vertical
+    Butterworth perturbation from zmin_km up, the binned field if vertical_cutoff_km is None; (curtain, t [s], z [km])."""
+    return lidar_product_curtain(field, track.trk_zcr / 1e3, track.trk_t, float(np.median(np.diff(track.trk_t))),
+                                 ALIMA_PRODUCT, zmin_km, vertical_cutoff_km=vertical_cutoff_km)
+
+
+def track_index(S, tval):
+    """Index of the last track sample of S (trk_t) at or before model time tval; -1 before the track starts."""
+    return int(np.searchsorted(S.trk_t, tval, side="right")) - 1
+
+
+def heading_deg(S, k):
+    """Map heading at track sample k of S [deg, counter-clockwise from +x]: the chord over +-TRACK_HEADING_WINDOW_S."""
+    lo = int(np.searchsorted(S.trk_t, S.trk_t[k] - TRACK_HEADING_WINDOW_S))
+    hi = int(np.searchsorted(S.trk_t, S.trk_t[k] + TRACK_HEADING_WINDOW_S, side="right")) - 1
+    return float(np.degrees(np.arctan2(S.trk_y[hi] - S.trk_y[lo], S.trk_x[hi] - S.trk_x[lo])))
+
+
+def draw_flight(ax, S, k, fontsize, style, zorders, icon_halo_lw, aircraft=True):
+    """Track of S [m] up to sample k in the style dict (color, lw, halo, halo_lw) and, if `aircraft`, the aircraft at
+    its tip turned to the heading there; zorders = (track, aircraft); nothing for k < 0."""
+    if k < 0:
+        return
+    ax.plot(S.trk_x[:k + 1] / 1e3, S.trk_y[:k + 1] / 1e3, color=style["color"], lw=style["lw"],
+            path_effects=halo(style["halo_lw"], style["halo"]), zorder=zorders[0])
+    if aircraft:
+        draw_aircraft(ax, S.trk_x[k] / 1e3, S.trk_y[k] / 1e3, fontsize, color=style["color"],
+                      rotation=heading_deg(S, k), zorder=zorders[1], in_layout=False,
+                      path_effects=halo(icon_halo_lw, style["halo"]))
 
 
 def pressure_at_height(p, t, z_from, z_to):
@@ -1007,6 +1118,27 @@ def add_corner_label(ax, text, x=XLBL, y=YPP, weight="bold"):
                                    weight=weight, bbox=LABEL_BOX_ROUND, zorder=6)
 
 
+def add_inset_label(ax, text, pad_pt=PANEL_LABEL_PAD_PT, zorder=5, anchor=(0.0, 1.0)):
+    """Round-box descriptive label pad_pt points in from the frame at the axes fraction `anchor` (0, 0.5 or 1 per axis;
+    default the top-left corner, the counterpart of add_panel_label)."""
+    x, y = anchor
+    ax.annotate(text, xy=anchor, xycoords="axes fraction", xytext=(pad_pt * (1 - 2 * x), pad_pt * (1 - 2 * y)),
+                textcoords="offset points", ha=("left", "center", "right")[round(2 * x)],
+                va=("bottom", "center", "top")[round(2 * y)], bbox=LABEL_BOX_ROUND, zorder=zorder)
+
+
+def halo(width, color):
+    """Outline of the given colour that keeps a line or glyph readable on any background."""
+    return [pe.withStroke(linewidth=width, foreground=color)]
+
+
+def cell_colorbar_axes(fig, cell, boxes):
+    """Colorbar axes at each box (axes fraction) inside the grid cell, whose own axes is hidden."""
+    holder = fig.add_subplot(cell)
+    holder.axis("off")
+    return [holder.inset_axes(box) for box in boxes]
+
+
 MACRO_BLOCK_SIZE = 16
 
 
@@ -1033,9 +1165,16 @@ def macro_block_figsize(width_in, height_in, dpi):
     return (up(width_in), up(height_in))
 
 
-def create_animation(image_folder, animation_name, fps=10):
-    """Create animation (mp4) from pngs"""
+def clear_pngs(folder):
+    """Delete every PNG of the folder (create_animation puts all of them into the mp4)."""
+    for path in glob.glob(f"{folder}/*.png"):
+        os.remove(path)
 
+
+def create_animation(image_folder, animation_name=None, fps=10):
+    """Create an mp4 from the pngs of a folder, named after the folder unless a name is given."""
+
+    animation_name   = animation_name or f"{os.path.basename(os.path.normpath(image_folder))}.mp4"
     filenames        = sorted(os.listdir(image_folder))
     macro_block_size = MACRO_BLOCK_SIZE
 
@@ -1097,12 +1236,17 @@ def show_progress(progress_counter, lock, stime, total_tasks):
                 print(f"[p]  |{hashtag_str}{minus_str}| Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Progress: {progress*100:05.2f}% - Elapsed: {int(elapsed_hrs):02d}:{int(elapsed_min):02d}:{int(elapsed_sec):02d} - ETA: {int(eta_hrs):02d}:{int(eta_min):02d}:{int(eta_sec):02d} (hh:mm:ss)", flush=True)
 
 
+def halved_bins(edges):
+    """Ascending colour edges with one more edge at the arithmetic middle of every bin."""
+    edges = np.asarray(edges, dtype=float)
+    return np.sort(np.concatenate([edges, (edges[:-1] + edges[1:]) / 2]))
+
+
 def doubling_scale(lo, hi):
     """Colour edges and colorbar ticks with doubling bins from ±lo to ±hi (the edges of get_colormap_bins_and_labels), every bin halved by an edge at the arithmetic middle."""
     edges = np.asarray(get_colormap_bins_and_labels(max_level=hi)[0], dtype=float)
     ticks = edges[np.abs(edges) >= lo]
-    halves = (ticks[:-1] + ticks[1:]) / 2
-    fine = np.sort(np.concatenate([ticks, halves[np.sign(ticks[:-1]) == np.sign(ticks[1:])]]))
+    fine = np.concatenate([halved_bins(ticks[ticks < 0]), halved_bins(ticks[ticks > 0])])
     return fine, ticks
 
 

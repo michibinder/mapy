@@ -377,8 +377,8 @@ def main():
     thr_tag = "-".join(f"{t:.0f}" for t in PTP_THRESHOLDS_K)
     for case in CASES:
         t0 = time.time()
-        out_name = case["out"].replace(".png", f"_ptp{stat_tag}_{thr_tag}K.png")
-        out = OUTPUT_DIR / f"{MODEL_SIM}_{out_name}"
+        out_name = case["out"].replace(".png", f"_ptp{stat_tag}_{thr_tag}K_{MODEL_SIM}.png")
+        out = OUTPUT_DIR / out_name
         print(f"cube {case['cube']} -> {out.name}")
         fig = build_figure(case["cube"])
         fig.savefig(out, dpi=DPI, facecolor="w", bbox_inches="tight")

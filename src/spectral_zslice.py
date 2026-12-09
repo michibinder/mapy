@@ -282,7 +282,7 @@ def build(yscale):
     axd.legend(handles=h, loc='upper center', fontsize=8.5, framealpha=0.95, handlelength=1.8)
 
     tag = 'logy' if yscale == 'log' else 'liny'
-    out = f"{OUTDIR}/spectral_{SIM}_z{zkm:.0f}km_t{TIDX}_{BOX_TAG}_{tag}.png"
+    out = f"{OUTDIR}/spectral_z{zkm:.0f}km_t{TIDX}_{BOX_TAG}_{tag}_{SIM}.png"
     fig.savefig(out, dpi=160, bbox_inches='tight')
     plt.close(fig)
     print(f"[i] wrote {out}")

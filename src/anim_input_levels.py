@@ -431,7 +431,7 @@ def main():
     full = "notest" in sys.argv[2:]
     region = next((a.split("=", 1)[1] for a in sys.argv[2:] if a.startswith("--region=")), None)
     tag = "" if region is None else f"_{region}"
-    outdir = f"{OUTBASE}/{sim}_inputlev{tag}"
+    outdir = f"{OUTBASE}/input_levels{tag}_{sim}"
     os.makedirs(outdir, exist_ok=True)
     S = with_retries(run_settings, sim, region)
     sp = S.sponge
@@ -448,7 +448,7 @@ def main():
     print(f"[i] rendering {len(frames)} frame(s) into {outdir}", flush=True)
     render_frames(S, frames, outdir)
     if full:
-        plt_helper.create_animation(outdir, f"anime_inputlev_{sim}{tag}.mp4", fps=FPS)
+        plt_helper.create_animation(outdir, fps=FPS)
 
 
 if __name__ == "__main__":

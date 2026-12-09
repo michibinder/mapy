@@ -41,7 +41,7 @@ data_folder = "/e/scratch/gwturb/binder5" if ON_JUPITER else "/scratch/b/b309199
 pbar_interval = 5 # %
 animation_folder = "../data/pmap-animations"
 
-VERTICAL_CUTOFF = 20 # km (LAMBDA_CUT)
+VERTICAL_CUTOFF = filter.LIDAR_BWF_CUTOFF_KM # km (LAMBDA_CUT)
 TEMPORAL_CUTOFF = 8*60 # min (TAU_CUT)
 # panel-d (lidar) perturbation method: "data0" = T minus the simulation's t=0 ambient (data_0 of
 # the base run); "bwf" = emulate a measurement, background from a vertical Butterworth low-pass
@@ -152,12 +152,10 @@ LIDAR_REF_LABEL = " | T - T_amb"
 LIDAR_REF_SUFFIX = "_amb"
 LIDAR_HP_SUFFIX = "_hp{km:g}"
 LIDAR_HP_LABEL = " | {vert:g}/{km:g} km"
-AIRCRAFT_SYMBOL = "\u2708"
 AIRCRAFT_SYMBOL_Z_KM = 7.0
 AIRCRAFT_SECTION_FONTSIZE = 30
 AIRCRAFT_MAP_FONTSIZE = 22
 TURN_LINE_STYLE = {"color": "black", "lw": 0.6, "ls": ":"}
-LIDAR_BWF_DZ_KM = 0.2
 T_LIDAR_VARS = ("thprime", "the", "pprime", "ppe")
 FLIGHT_WINDOW_H = 2.0
 SECTION_TICK_MARGIN = 0.05
@@ -191,6 +189,10 @@ REGIONS = {
             "clev": {"w": (-8, 8), "t": (-16, 16), "u": (-60, 60)}, "wind_lims": (-40, 80),
             "yslice": 0, "zslice": 13, "xlid": 40.0, "tprime_hp_yz": False, "lidar_bg": "ambient",
             "flight_range": (-170.0, 170.0), "flight_range_y": (-130.0, 130.0)},
+    "jmagnesi": {"zoom": (-55.2, 129.4, -92.2, 92.4), "marker": (0.0, 0.0),
+                 "clev": {"w": (-8, 8), "t": (-16, 16), "u": (-60, 60)}, "wind_lims": (-20, 70),
+                 "yslice": 1, "zslice": 11, "xlid": 0.0, "tprime_hp_yz": False, "lidar_bg": "ambient",
+                 "flight_range": (-55.0, 129.0), "flight_range_y": (-92.0, 92.0)},
 }
 
 # preset (= VAR argument).  limits: "auto" (full domain) | "zoom" (region window) | (x0,x1,y0,y1)
@@ -534,7 +536,7 @@ def slc_and_lid(t, var, fpath, slices, dslid, image_folder, pbar, sema, clev_ove
         along_km = dslid.xpos
     ax0.axvline(x=along_km, color='black', lw=lw1, ls='--')
     if airborne:
-        draw_aircraft(ax0, along_km, zlim[0] + AIRCRAFT_SYMBOL_Z_KM, AIRCRAFT_SECTION_FONTSIZE)
+        plt_helper.draw_aircraft(ax0, along_km, zlim[0] + AIRCRAFT_SYMBOL_Z_KM, AIRCRAFT_SECTION_FONTSIZE)
     ax0.axhline(y=ds_xyslices[0].zpos, color='black', lw=lw1, ls='--')
     # ax0.axhline(y=ds_xyslices[1].zpos, color='black', lw=lw1, ls='--')
     ax0.text(xpp, ypp, numb_str[ipp], transform=ax0.transAxes, horizontalalignment='right', weight='bold', bbox={"boxstyle" : "circle", "lw":0.67, "facecolor":"white", "edgecolor":"black"})
@@ -553,7 +555,7 @@ def slc_and_lid(t, var, fpath, slices, dslid, image_folder, pbar, sema, clev_ove
         ax1.axhline(y=dslid.ypos, color='black', lw=lw1, ls='--')
         ax1.axvline(x=dslid.xpos, color='black', lw=lw1, ls='--')
         if airborne:
-            draw_aircraft(ax1, dslid.xpos, dslid.ypos, AIRCRAFT_MAP_FONTSIZE)
+            plt_helper.draw_aircraft(ax1, dslid.xpos, dslid.ypos, AIRCRAFT_MAP_FONTSIZE)
         # ax1.text(dslid.xpos, dslid.ypos, "d", weight='bold', fontsize=8, bbox={"boxstyle" : "circle", "lw":0.4, "facecolor":"white", "edgecolor":"black"})
         ax1.set_ylabel('spanwise y / km')
 
@@ -593,7 +595,7 @@ def slc_and_lid(t, var, fpath, slices, dslid, image_folder, pbar, sema, clev_ove
         ax3.axvline(x=dslid.xpos, color='black', lw=lw1, ls='--')
         ax3.axhline(y=dslid.ypos, color='black', lw=lw1, ls='--')
         if airborne:
-            draw_aircraft(ax3, dslid.xpos, dslid.ypos, AIRCRAFT_MAP_FONTSIZE)
+            plt_helper.draw_aircraft(ax3, dslid.xpos, dslid.ypos, AIRCRAFT_MAP_FONTSIZE)
         ax3.set_ylabel('spanwise y / km')
 
         ax3.tick_params(labelleft=False,labelright=True, labeltop=False, labelbottom=True)
@@ -917,31 +919,6 @@ def plt_xyslc(ax, dsxy, cfg, S, var="w"):
     return ax, contf
 
 
-def lidar_bwf_perturbation(tloc, zcr_km):
-    """Emulate a measured perturbation: T minus its vertical Butterworth low-pass (cutoff VERTICAL_CUTOFF)
-    on a uniform z grid; inputs are (profile, z), profiles with their own heights are filtered one by one."""
-    zz = np.asarray(zcr_km)
-    if zz.ndim > 1:
-        usable = np.flatnonzero(np.isfinite(zz).all(axis=1) & (zz.max(axis=1) > zz.min(axis=1)))
-        z_ref = zz[usable[0]] if usable.size else zz[0]
-        if usable.size and not np.all(zz[usable] == z_ref):
-            valid = set(usable.tolist())
-            return np.array([_bwf_perturbation_profile(tloc[i], zz[i]) if i in valid else np.full(tloc.shape[1], np.nan)
-                             for i in range(tloc.shape[0])])
-    else:
-        z_ref = zz
-    zuni = np.arange(float(z_ref.min()), float(z_ref.max()), LIDAR_BWF_DZ_KM)
-    t_uni = np.array([np.interp(zuni, z_ref, tloc[tt]) for tt in range(tloc.shape[0])])
-    _, bg_uni = filter.butterworth_filter(t_uni, cutoff=1/VERTICAL_CUTOFF, fs=1/LIDAR_BWF_DZ_KM, order=5, mode='low')
-    bg = np.array([np.interp(z_ref, zuni, bg_uni[tt]) for tt in range(tloc.shape[0])])
-    return tloc - bg
-
-
-def _bwf_perturbation_profile(tloc, zcr_km):
-    """Perturbation of one temperature profile on its own heights."""
-    return lidar_bwf_perturbation(tloc[None, :], np.asarray(zcr_km))[0]
-
-
 def load_ambient(fpath):
     """Ambient (t=0) profile of the run's reference simulation, or None."""
     return plt_helper._load_pmap_ambient(plt_helper._get_pmap_reference_path(fpath))
@@ -951,14 +928,6 @@ def ambient_temperature(prof, z_km):
     """Ambient temperature [K] of the reference profile `prof` at heights z_km [km], any array shape."""
     z_m = np.asarray(z_km) * 1000.0
     return np.interp(z_m, prof["zcr"], prof["theta_total"]) * np.interp(z_m, prof["zcr"], prof["exner_total"])
-
-
-def ranged_bwf_perturbation(tloc, zcr_km, zmin_km):
-    """lidar_bwf_perturbation of the levels that lie at or above zmin_km in every profile; NaN below."""
-    kmin = int(np.argmax(zcr_km.min(axis=0) >= zmin_km))
-    out = np.full(tloc.shape, np.nan)
-    out[:, kmin:] = lidar_bwf_perturbation(tloc[:, kmin:], zcr_km[:, kmin:])
-    return out
 
 
 def plot_vlidar(axlid, dslid, cfg, S, cursor_time, var="t", t=0, fpath=None):
@@ -1002,10 +971,10 @@ def plot_vlidar(axlid, dslid, cfg, S, cursor_time, var="t", t=0, fpath=None):
         elif LIDAR_BG == "bwf" and airborne:
             if dslid.attrs.get("lidar_ref") == LIDAR_REF_AMBIENT:
                 tloc = tloc - ambient_temperature(load_ambient(fpath), dslid.zcr.values)
-            cvar = ranged_bwf_perturbation(tloc, np.asarray(dslid.zcr.values), S.lidar_zmin_km)
+            cvar = filter.ranged_bwf_perturbation(tloc, np.asarray(dslid.zcr.values), S.lidar_zmin_km)
         elif S.lidar_bg == "bwf":
             # emulate a measurement: background from a vertical Butterworth low-pass of the full T
-            cvar = lidar_bwf_perturbation(tloc, np.asarray(dslid.zcr.values))
+            cvar = filter.lidar_bwf_perturbation(tloc, np.asarray(dslid.zcr.values))
         else:
             # perturbation relative to the simulation's t=0 ambient (data_0 of the base run):
             # T_ambient = theta_ambient * exner_ambient interpolated to the lidar heights
@@ -1089,11 +1058,6 @@ def kelvin_formatter(x, pos):
     # return f"{x:.0f}\u2009K"
 
 
-def draw_aircraft(ax, x, y, fontsize):
-    """Mark the aircraft position with the plane symbol."""
-    ax.text(x, y, AIRCRAFT_SYMBOL, fontsize=fontsize, fontname='DejaVu Sans', ha='center', va='center')
-
-
 def leg_time_h(flight_range, speed_ms=FLIGHT_SPEED_MS):
     """Duration [h] of one leg between the turn points at `speed_ms`."""
     return (flight_range[1] - flight_range[0]) * 1000.0 / speed_ms / 3600.0
@@ -1156,26 +1120,15 @@ def build_flight_lidar(ds, dim, var, flight_range, window=None, speed_ms=FLIGHT_
 
 def bin_flight_curtain(dslid, cfg, product, zmin_km, prof=None, hp_km=None, speed_ms=FLIGHT_SPEED_MS):
     """Add the T' curtain of an airborne dataset as the lidar product sees it (regrid, boxcar over all flight samples, every LIDAR_GRID_TIME_S, optional along-track Butterworth high-pass of `hp_km` at `speed_ms`, 20 km vertical Butterworth); `prof` = ambient profile to subtract first."""
-    res_t_s, res_z_m = plt_helper.obs_resolution(product)
     tloc, _ = plt_helper.get_eulag_t_and_tenv(dslid['thprime'].values, dslid['the'].values, dslid['pprime'].values, dslid['ppe'].values, cfg["constants"]["cap"], cfg["constants"]["p0"])
     zcr = np.asarray(dslid.zcr.values)
     if prof is not None:
         tloc = tloc - ambient_temperature(prof, zcr)
-    grid_m = plt_helper.LIDAR_GRID_VERT_M
-    z_m = np.arange(np.ceil(zcr.min() * 1e3 / grid_m) * grid_m, np.floor(zcr.max() * 1e3 / grid_m) * grid_m + 1e-6, grid_m)
-    regridded = np.array([np.interp(z_m / 1e3, zcr[i], tloc[i]) for i in range(tloc.shape[0])])
-    times_s = np.asarray(dslid.time.values) * 3600.0
-    grid, target_t, target_z = plt_helper.match_lidar_grid(regridded, times_s, z_m, res_t_s, res_z_m, grid_t_s=FLIGHT_DT_S)
-    stride = int(round(plt_helper.LIDAR_GRID_TIME_S / FLIGHT_DT_S))
-    grid, target_t = grid[::stride], target_t[::stride]
+    cutoff_s = hp_km * 1e3 / speed_ms if hp_km else None
     if hp_km:
-        cutoff_s = hp_km * 1e3 / speed_ms
         print(f"[i]  Along-track high-pass {hp_km:g} km at {speed_ms:g} m/s = cutoff period {cutoff_s / 60:.1f} min", flush=True)
-        grid = grid - filter.butterworth_lowpass_axes(grid, plt_helper.LIDAR_GRID_TIME_S, cutoff_s, axes=(0,))
-    z_km = target_z / 1e3
-    tprime = ranged_bwf_perturbation(grid, np.broadcast_to(z_km, grid.shape), zmin_km)
-    terrain = np.interp(target_t, times_s, zcr[:, 0])
-    tprime[z_km[None, :] < terrain[:, None]] = np.nan
+    tprime, target_t, z_km = plt_helper.lidar_product_curtain(tloc, zcr, np.asarray(dslid.time.values) * 3600.0, FLIGHT_DT_S,
+                                                              product, zmin_km, cutoff_s)
     out = dslid.assign(tprime_bin=(("bin_time", "bin_z"), tprime))
     out = out.assign_coords(bin_time=("bin_time", target_t / 3600.0), bin_z=("bin_z", z_km))
     out.attrs["product"] = product
@@ -1223,6 +1176,7 @@ if __name__ == '__main__':
     section_var = None
     lidar_hp_km = None
     flight_range_cli = None
+    region_cli = None
     logscale = {}
     for a in sys.argv[3:]:
         if a == "notest":
@@ -1262,12 +1216,16 @@ if __name__ == '__main__':
             flight_range_cli = tuple(float(v) for v in a.split("=", 1)[1].split(","))
         elif a.startswith("--lidar-zmin="):
             lidar_zmin_cli = float(a.split("=", 1)[1])
+        elif a.startswith("--region="):
+            region_cli = a.split("=", 1)[1]
         elif a.startswith(tuple(f"--{v}log=" for v in LOG_SUFFIXES)):
             logscale[a[2]] = tuple(float(x) for x in a.split("=", 1)[1].split(","))
         elif a.startswith("--clev="):
             clev_cli = {v: (-float(m), float(m)) for v, m in (p.split(":") for p in a.split("=", 1)[1].split(","))}
             print(f"[i]  colour ranges from command line: {clev_cli}")
-    region = simulation.split("_")[0]
+    if region_cli is not None and region_cli not in REGIONS:
+        raise SystemExit(f"--region={region_cli} is not one of {sorted(REGIONS)}")
+    region = region_cli or simulation.split("_")[0]
     ncpus = mp.cpu_count()-2 # use maximum here but check number of tasks --> ntasks
     ncpus = 40  # ~5GB/worker (per-frame data+figure) -> 40 fit in --mem=240G; 50 -> OOM/swap
     if product and var not in AIRBORNE_PRESETS:
@@ -1281,7 +1239,7 @@ if __name__ == '__main__':
     if section_var and PRESETS.get(var, PRESETS["over"])["layout"] != "full":
         raise SystemExit(f"--secvar={section_var} needs a preset with the full layout, got '{var}'")
     suffix = output_suffix(ykm, xkm, product, tlim, lidar_ref, speed_ms, logscale, section_var, lidar_hp_km)
-    image_folder = os.path.join(animation_folder, simulation) + "_" + var + suffix
+    image_folder = os.path.join(animation_folder, f"slc_lid_{var}{suffix}_{simulation}")
     # shutil.rmtree(image_folder, ignore_errors=True)
     if os.path.isdir(image_folder):
         for png_file in glob.glob(os.path.join(image_folder, "*.png")):
@@ -1420,4 +1378,4 @@ if __name__ == '__main__':
     for proc in running_procs:
         proc.join()
 
-    plt_helper.create_animation(image_folder, "anime_slc_" + simulation + "_" + var + suffix + ".mp4", **({} if fps is None else {"fps": fps}))
+    plt_helper.create_animation(image_folder, **({} if fps is None else {"fps": fps}))

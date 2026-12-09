@@ -1,6 +1,10 @@
 import numpy as np
 from scipy import signal
 
+LIDAR_BWF_CUTOFF_KM = 20
+LIDAR_BWF_DZ_KM = 0.2
+
+
 def get_wave_cmap():
     """Create a custom colormap with smooth transitions between the given colors."""
     c0 = 'darkslateblue'
@@ -152,7 +156,14 @@ def butterworth_filter_and_interp(data, z=None, highcut=1/20, fs=1/0.1, order=5)
     # tprime_lid, tbg_lid = butterworthf(data_lid, highcut=1/20000, fs=1/vert_res, order=5)
 
 
-def butterworth_filter(data, cutoff=1/15, fs=1/0.1, order=5, mode='low'):
+def filtfilt_mirrored(b, a, column, mirror_top=False):
+    """Zero-phase filter of a gap-free column with its mirror image attached at the start, with mirror_top at the end too."""
+    flipped = np.flip(column, axis=0)
+    parts = [flipped, column, flipped] if mirror_top else [flipped, column]
+    return signal.filtfilt(b, a, np.concatenate(parts, axis=0), axis=0)[len(column):2 * len(column)]
+
+
+def butterworth_filter(data, cutoff=1/15, fs=1/0.1, order=5, mode='low', mirror_top=False):
     """butterworth filter applied to matrix or each column seperately
         - uses the signal.butter and signal.lfilter functions of the SCIPY library
         - applies a BW filter based on the given order and cutoff frequency
@@ -176,11 +187,7 @@ def butterworth_filter(data, cutoff=1/15, fs=1/0.1, order=5, mode='low'):
             mask = np.isnan(column) # dataarray
             c_masked = column[~mask] # dataarray
             if len(c_masked) >= 10:
-                c_mirrored = np.append(np.flip(c_masked, axis=0), c_masked, axis=0) # numpy array
-                c_filtered = signal.filtfilt(b,a,c_mirrored, axis=0)
-                # c_filtered = signal.lfilter(b,a,c_mirrored, axis=0)
-                # c_filtered = signal.filtfilt(b,a,c_masked, axis=0, padtype='odd') # 'even'
-                c_filtered = c_filtered[len(c_masked):]
+                c_filtered = filtfilt_mirrored(b, a, c_masked, mirror_top)
                 column_bg = column.copy()
                 column_bg[~mask] = c_filtered
                 bg[col,:] = column_bg
@@ -201,11 +208,7 @@ def butterworth_filter(data, cutoff=1/15, fs=1/0.1, order=5, mode='low'):
             mask = np.isnan(column) # dataarray
             c_masked = column[~mask] # dataarray
             if len(c_masked) >= 10:
-                c_mirrored = np.append(np.flip(c_masked, axis=0), c_masked, axis=0) # numpy array
-                c_filtered = signal.filtfilt(b,a,c_mirrored, axis=0)
-                # c_filtered = signal.lfilter(b,a,c_mirrored, axis=0)
-                # c_filtered = signal.filtfilt(b,a,c_masked, axis=0, padtype='odd') # 'even'
-                c_filtered = c_filtered[len(c_masked):]
+                c_filtered = filtfilt_mirrored(b, a, c_masked, mirror_top)
                 column_pert = column.copy()
                 column_pert[~mask] = c_filtered
                 pert[col,:] = column_pert
@@ -257,6 +260,39 @@ def butterworth_lowpass_axes(field, spacing, cutoff, axes=(0, 1), order=5):
         b, a = butter_lowpass(1.0 / cutoff, 1.0 / step, order=order)
         field = signal.filtfilt(b, a, field, axis=axis)
     return field
+
+
+def lidar_bwf_perturbation(tloc, zcr_km, cutoff_km=LIDAR_BWF_CUTOFF_KM):
+    """Emulate a measured perturbation: T minus its vertical Butterworth low-pass (cutoff_km) on a uniform z grid;
+    inputs are (profile, z), profiles with their own heights are filtered one by one."""
+    zz = np.asarray(zcr_km)
+    if zz.ndim > 1:
+        usable = np.flatnonzero(np.isfinite(zz).all(axis=1) & (zz.max(axis=1) > zz.min(axis=1)))
+        z_ref = zz[usable[0]] if usable.size else zz[0]
+        if usable.size and not np.all(zz[usable] == z_ref):
+            valid = set(usable.tolist())
+            return np.array([_bwf_perturbation_profile(tloc[i], zz[i], cutoff_km) if i in valid else np.full(tloc.shape[1], np.nan)
+                             for i in range(tloc.shape[0])])
+    else:
+        z_ref = zz
+    zuni = np.arange(float(z_ref.min()), float(z_ref.max()), LIDAR_BWF_DZ_KM)
+    t_uni = np.array([np.interp(zuni, z_ref, tloc[tt]) for tt in range(tloc.shape[0])])
+    _, bg_uni = butterworth_filter(t_uni, cutoff=1/cutoff_km, fs=1/LIDAR_BWF_DZ_KM, order=5, mode='low')
+    bg = np.array([np.interp(z_ref, zuni, bg_uni[tt]) for tt in range(tloc.shape[0])])
+    return tloc - bg
+
+
+def _bwf_perturbation_profile(tloc, zcr_km, cutoff_km=LIDAR_BWF_CUTOFF_KM):
+    """Perturbation of one temperature profile on its own heights."""
+    return lidar_bwf_perturbation(tloc[None, :], np.asarray(zcr_km), cutoff_km)[0]
+
+
+def ranged_bwf_perturbation(tloc, zcr_km, zmin_km, cutoff_km=LIDAR_BWF_CUTOFF_KM):
+    """lidar_bwf_perturbation of the levels that lie at or above zmin_km in every profile; NaN below."""
+    kmin = int(np.argmax(zcr_km.min(axis=0) >= zmin_km))
+    out = np.full(tloc.shape, np.nan)
+    out[:, kmin:] = lidar_bwf_perturbation(tloc[:, kmin:], zcr_km[:, kmin:], cutoff_km)
+    return out
 
 
 def butter_highpass(highcut, fs, order=5):

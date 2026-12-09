@@ -2191,10 +2191,10 @@ def run_animation(simulation_name: str, cube_index: int = 0, render_all: bool = 
 
     prepared = prepare_worker_config(nc_path)
     ds = prepared["ds"]
-    out_dir = ANIMATION_ROOT / f"{simulation_name}_cube{int(cube_index)}"
+    out_dir = ANIMATION_ROOT / f"cube_lid_cube{int(cube_index)}_{simulation_name}"
     out_dir.mkdir(parents=True, exist_ok=True)
     frames_dir = clear_frame_directory(out_dir)
-    outfile = out_dir / f"cube_lid_{simulation_name}_cube{int(cube_index)}.mp4"
+    outfile = out_dir / f"{out_dir.name}.mp4"
     time_indices = select_time_indices(ds)
     if not render_all:
         time_indices = [time_indices[-1]]

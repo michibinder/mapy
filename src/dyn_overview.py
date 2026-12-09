@@ -29,12 +29,21 @@ import plt_helper
 plt.style.use(Path(__file__).with_name("latex_default.mplstyle"))
 
 DEFAULT_T0_UTC = "2020-01-01T00:00"
+WIND_CMAP = "snow_temp_v2"
+FLIGHT_WIND_VMAX = 90.0
+FLIGHT_WIND_LEVELS = np.arange(0.0, FLIGHT_WIND_VMAX + 0.5, 2.5)
+FLIGHT_WIND_TICKS = np.arange(0.0, FLIGHT_WIND_VMAX + 1.0, 10.0)
+WIND_LABEL = r"$|\mathbf{v}_h|$ / m$\,$s$^{-1}$"
+BARB_COLOR = "black"
+TWO_SCALE_BARB_COLOR = "white"
 CORAL_FRAME = {
     "site": "CORAL",
+    "lidar_curtain": "column",
     "lidar_zmin_m": 0.0,
     "section_xy_m": (0.0, 0.0),
     "axis_names": ("streamwise x", "spanwise y"),
     "tprime_levels_m": (20000.0, 40000.0, 60000.0),
+    "map_vars": ("t", "t", "t"),
     "tprime_factors": (1.0, 1.0, 1.0),
     "wind_levels_m": (5000.0, 40000.0, 60000.0),
     "speed_lev_low": np.arange(0, 41, 2.5),
@@ -43,17 +52,21 @@ CORAL_FRAME = {
     "t_clim": 20.0,
     "t_doubling_from": None,
     "w_clim": 16.0,
+    "w_doubling_from": None,
     "u_contour_step": 15.0,
     "barb_stride": 100,
     "speed_ticks_up": None,
+    "speed_cmap": None,
     "isobars": True,
 }
 ICELAND_FRAME = {
     "site": "Bárðarbunga",
+    "lidar_curtain": "column",
     "lidar_zmin_m": 0.0,
     "section_xy_m": None,
     "axis_names": ("x", "y"),
     "tprime_levels_m": (10000.0, 30000.0, 50000.0),
+    "map_vars": ("t", "t", "t"),
     "tprime_factors": (1.0, 1.0, 1.0),
     "wind_levels_m": (3000.0, 30000.0, 50000.0),
     "speed_lev_low": np.arange(0, 46, 2.5),
@@ -62,18 +75,45 @@ ICELAND_FRAME = {
     "t_clim": 16.0,
     "t_doubling_from": 0.5,
     "w_clim": 20.0,
+    "w_doubling_from": None,
     "u_contour_step": 10.0,
     "barb_stride": 160,
     "speed_ticks_up": (0, 20, 30, 40, 60, 80, 100),
+    "speed_cmap": None,
+    "isobars": True,
+}
+FLIGHT_FRAME = {
+    "site": "ALIMA",
+    "lidar_curtain": "track",
+    "lidar_zmin_m": plt_helper.ALIMA_ZMIN_KM * 1e3,
+    "section_xy_m": None,
+    "axis_names": ("x", "y"),
+    "tprime_levels_m": (30000.0, 45000.0, 60000.0),
+    "map_vars": ("t", "t", "w"),
+    "tprime_factors": (1.0, 1.0, 1.0),
+    "wind_levels_m": (3000.0, 10000.0, 45000.0),
+    "speed_lev_low": FLIGHT_WIND_LEVELS,
+    "speed_lev_up": FLIGHT_WIND_LEVELS,
+    "gw_hp_cutoff_m": 400e3,
+    "t_clim": 16.0,
+    "t_doubling_from": 0.5,
+    "w_clim": 16.0,
+    "w_doubling_from": 0.5,
+    "u_contour_step": 10.0,
+    "barb_stride": 160,
+    "speed_ticks_up": FLIGHT_WIND_TICKS,
+    "speed_cmap": WIND_CMAP,
     "isobars": True,
 }
 REGIONS = {
     "default": {
         "site": "lidar",
+        "lidar_curtain": "column",
         "lidar_zmin_m": 15000.0,
         "section_xy_m": None,
         "axis_names": ("x", "y"),
         "tprime_levels_m": (20000.0, 40000.0, 60000.0),
+        "map_vars": ("t", "t", "t"),
         "tprime_factors": (1.0, 1.0, 1.0),
         "wind_levels_m": (5000.0, 40000.0, 60000.0),
         "speed_lev_low": np.arange(0, 41, 2.5),
@@ -82,19 +122,23 @@ REGIONS = {
         "t_clim": 16.0,
         "t_doubling_from": 0.5,
         "w_clim": 8.0,
+        "w_doubling_from": None,
         "u_contour_step": 10.0,
         "barb_stride": 100,
         "speed_ticks_up": None,
+        "speed_cmap": None,
         "isobars": True,
     },
     "darwin": CORAL_FRAME,
     "sam": CORAL_FRAME,
     "janmayen": {
         "site": "Beerenberg",
+        "lidar_curtain": "column",
         "lidar_zmin_m": 12000.0,
         "section_xy_m": None,
         "axis_names": ("x", "y"),
         "tprime_levels_m": (1500.0, 12000.0, 50000.0),
+        "map_vars": ("t", "t", "t"),
         "tprime_factors": (5.0, 10.0, 1.0),
         "wind_levels_m": (1500.0, 12000.0, 50000.0),
         "speed_lev_low": np.arange(0, 41, 2.5),
@@ -103,9 +147,11 @@ REGIONS = {
         "t_clim": 12.0,
         "t_doubling_from": None,
         "w_clim": 6.0,
+        "w_doubling_from": None,
         "u_contour_step": 5.0,
         "barb_stride": 100,
         "speed_ticks_up": None,
+        "speed_cmap": None,
         "isobars": True,
     },
     "iceland": ICELAND_FRAME,
@@ -114,6 +160,15 @@ REGIONS = {
     "iceagnesi": {**ICELAND_FRAME, "site": "summit", "tprime_levels_m": (13000.0, 30000.0, 50000.0),
                   "wind_levels_m": (2000.0, 30000.0, 50000.0), "gw_hp_cutoff_m": 250e3, "w_clim": 10.0,
                   "isobars": False},
+    "WG04": {**FLIGHT_FRAME, "section_xy_m": (22.8e3, 41.2e3)},
+    "WG05": {**FLIGHT_FRAME, "section_xy_m": (-124.4e3, -251.6e3)},
+    "WG07": {**FLIGHT_FRAME, "section_xy_m": (-402.8e3, 271.6e3)},
+    "WG10": {**FLIGHT_FRAME, "section_xy_m": (131.6e3, -307.6e3)},
+    "WG11": {**FLIGHT_FRAME, "section_xy_m": (440.4e3, -59.6e3)},
+    "WG12": {**FLIGHT_FRAME, "section_xy_m": (266.8e3, -342.0e3)},
+    "WG13": {**FLIGHT_FRAME, "section_xy_m": (-206.0e3, -165.2e3)},
+    "greenland": {**FLIGHT_FRAME, "section_xy_m": (-270.0e3, 215.6e3)},
+    "greenland_jm": {**FLIGHT_FRAME, "section_xy_m": (331.6e3, -32.4e3), "map_vars": ("t", "w", "w")},
 }
 GW_HP_CUTOFF_MAX_M = 500e3
 GW_HP_CUTOFF_DOMAIN_FRACTION = 1.0 / 3.0
@@ -143,13 +198,34 @@ LIDAR_CUTOFF_M = 20000.0
 LIDAR_DZ_M = 200.0
 LIDAR_BLIND_COLOR = "0.85"
 NPROC = int(os.environ.get("DYN_NPROC", "32"))
+TKE_EDGES = np.array([0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0])
+TKE_CMAP = cmc.bilbao_r.with_extremes(under="white")
+TKE_LABEL = r"TKE / m$^2\,$s$^{-2}$"
+VARIANTS = ("tke", "w", "t")
+W_LABEL = r"$w$ / m$\,$s$^{-1}$"
+MAP_VAR_TAGS = {"t": r", $T'$", "w": r", $w$", "tke": ", TKE"}
+FLIGHT_STYLE = {"color": "black", "halo": "white", "lw": 0.9, "halo_lw": 2.4}
+FLIGHT_ZORDERS = (4.0, 4.5)
+AIRCRAFT_FONTSIZE = 16
+AIRCRAFT_HALO_LW = 2.0
 FPS = 12
 FIG_DPI = 110
 FIG_SIZE_IN = (12.6, 11.0)  # rounded up to whole macro blocks at render time -> 1392x1216
+FIG_HEIGHT_RATIOS = (1.15, 1.0, 0.012, 1.0, 0.06)
+CBAR_BOX = (0.06, 0.3, 0.88, 0.55)
+W_MAP_CBAR_BOX = (0.1, 0.3, 0.8, 0.55)
+W_MAP_EXTRA_HEIGHT_IN = 0.45
+COAST_STYLE = {"colors": "dimgray", "linewidths": 0.5}
+ISOBAR_STEP_HPA = 2.0
+ISOBAR_COLOR = "0.45"
+SURFACE_PANEL_W_IN = 5.0
+SURFACE_LAYOUT_PADS = {"w_pad": 0.02, "h_pad": 0.02, "wspace": 0.02, "hspace": 0.02}
 
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
 RUNDIR = "/e/scratch/gwturb/binder5" if ON_JUPITER else "/scratch/b/b309199"
-OUTBASE = ("/e/project1/gwturb/binder5" if ON_JUPITER else "/work/bd0620/b309199") + "/mapy/data/pmap-animations"
+MAPY_DATA = ("/e/project1/gwturb/binder5" if ON_JUPITER else "/work/bd0620/b309199") + "/mapy/data"
+OUTBASE = f"{MAPY_DATA}/pmap-animations"
+FIGBASE = f"{MAPY_DATA}/figures"
 
 G, RD, CP, P0 = 9.80616, 287.05, 1004.0, 1.0e5
 
@@ -183,20 +259,42 @@ def level_norm(lev, cmap):
     return None if np.allclose(steps, steps[0]) else BoundaryNorm(lev, cmap.N, extend="max")
 
 
-def tprime_scale(S):
-    """Colour arguments, colorbar ticks and tick formatter of the T' panels: linear within ±t_clim, or plt_helper's
-    halved doubling bins from ±t_doubling_from to ±t_clim, the white middle bin labelled once."""
-    if S.t_doubling_from is None:
-        return {"vmin": -S.t_clim, "vmax": S.t_clim}, None, None
-    lev, ticks = plt_helper.doubling_scale(S.t_doubling_from, S.t_clim)
-    ticks = np.sort(np.append(ticks[np.abs(ticks) > S.t_doubling_from], 0.0))
-    fmt = FuncFormatter(lambda x, _pos: rf"$\pm{S.t_doubling_from:g}$" if x == 0 else rf"${x:g}$")
+def symmetric_scale(clim, doubling_from):
+    """Colour arguments, colorbar ticks and tick formatter of a signed field: linear within ±clim, or plt_helper's
+    halved doubling bins from ±doubling_from to ±clim, the white middle bin labelled once."""
+    if doubling_from is None:
+        return {"vmin": -clim, "vmax": clim}, None, None
+    lev, ticks = plt_helper.doubling_scale(doubling_from, clim)
+    ticks = np.sort(np.append(ticks[np.abs(ticks) > doubling_from], 0.0))
+    fmt = FuncFormatter(lambda x, _pos: rf"$\pm{doubling_from:g}$" if x == 0 else rf"${x:g}$")
     return {"norm": BoundaryNorm(lev, cmaps.get_wave_cmap().N, clip=True)}, ticks, fmt
+
+
+def tprime_scale(S):
+    """Colour arguments, colorbar ticks and tick formatter of the T' panels (t_clim, t_doubling_from)."""
+    return symmetric_scale(S.t_clim, S.t_doubling_from)
+
+
+def vertical_wind_scale(S):
+    """Colour arguments, colorbar ticks and tick formatter of the w panels (w_clim, w_doubling_from)."""
+    return symmetric_scale(S.w_clim, S.w_doubling_from)
+
+
+def tke_scale():
+    """Colour arguments, colorbar ticks and tick formatter of the TKE panels: halved doubling bins over TKE_EDGES."""
+    fine = plt_helper.halved_bins(TKE_EDGES)
+    return {"norm": BoundaryNorm(fine, TKE_CMAP.N, extend="max")}, TKE_EDGES, FuncFormatter(lambda x, _pos: f"{x:g}")
 
 
 def nearest_index(values, target):
     """Index of the entry of `values` closest to `target`."""
     return int(np.argmin(np.abs(np.asarray(values) - target)))
+
+
+def plain_level_index(dsz, z_m):
+    """Index of the slices_z entry nearest z_m among the plain levels (no Gaussian layer: layer_fwhm 0)."""
+    plain = np.flatnonzero(dsz.layer_fwhm.values == 0.0) if "layer_fwhm" in dsz else np.arange(dsz.z.size)
+    return int(plain[nearest_index(dsz.z.values[plain], z_m)])
 
 
 def region_key(sim, region=None):
@@ -222,6 +320,17 @@ def with_retries(fn, *args):
                 raise
             print(f"[warn] {err!r}; retry {attempt + 1}", flush=True)
             time.sleep(READ_RETRY_WAIT_S)
+
+
+def render_records(render, args, nproc):
+    """render(arg) with read retries for every entry of args: here for a single one, else in a Pool of nproc workers
+    (render returns the record index it reports)."""
+    if len(args) == 1:
+        with_retries(render, args[0])
+        return
+    with Pool(nproc) as pool:
+        for it in pool.imap_unordered(partial(with_retries, render), args):
+            print(f"[ok] frame {it}", flush=True)
 
 
 def open_slices(sim):
@@ -298,13 +407,14 @@ def fixed_pressure_levels(dsz, kz, last, reduce, n=N_PRESSURE_LEVELS):
     return lev[:0]
 
 
-def draw_isobars(ax, x, y, dsz, it, kz, levels, color, lw, reduce):
-    """Smoothed isobars with every 5th level labelled; nothing for fewer than 2 levels."""
+def draw_isobars(ax, x, y, dsz, it, kz, levels, color, lw, reduce, labels=True):
+    """Smoothed isobars with every 5th level labelled (unless `labels` is False); nothing for fewer than 2 levels."""
     if len(levels) < 2:
         return
     cs = ax.contour(x, y, smoothed_pressure(dsz, it, kz, reduce).T, levels=levels, colors=color,
                     linewidths=lw)
-    ax.clabel(cs, cs.levels[::5], fontsize=6, fmt="%.3g", colors=color)
+    if labels:
+        ax.clabel(cs, cs.levels[::5], fontsize=6, fmt="%.3g", colors=color)
 
 
 def surface_k(dsz):
@@ -318,29 +428,71 @@ def surface_height(dsz):
     return static_field(dsz.zcr.isel(z=k)).values
 
 
-def draw_map_marks(ax, x, y, terr, S):
-    """Coastline, dashed section lines and dashed cube footprints on a map."""
+def draw_map_marks(ax, x, y, terr, S, sections=True, coast=None):
+    """Coastline (thin grey, or with the ContourSet properties in `coast`), dashed section lines (unless `sections`
+    is False) and dashed cube footprints on a map."""
     if terr is not None:
-        ax.contour(x, y, terr.T, levels=[20.0], colors="dimgray", linewidths=0.5)
-    ax.axvline(S.x_yz / 1e3, color="black", ls="--", lw=0.8)
-    ax.axhline(S.y_xz / 1e3, color="black", ls="--", lw=0.8)
+        cs = ax.contour(x, y, terr.T, levels=[20.0], **COAST_STYLE)
+        if coast:
+            cs.set(**coast)
+    if sections:
+        ax.axvline(S.x_yz / 1e3, color="black", ls="--", lw=0.8)
+        ax.axhline(S.y_xz / 1e3, color="black", ls="--", lw=0.8)
     for x0, x1, y0, y1 in S.rects:
         ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], color="black", ls="--", lw=1.0)
 
 
-def plot_tprime_map(ax, dsz, it, kz, cmap, terr, S, factor=1.0):
-    """Same cross-section as the wind map (isobars, terrain, lines, cube boxes) but color =
-    T' from the separable zonal+meridional Butterworth high-pass; no barbs."""
+def draw_surface_marks(ax, x, y, slp, land_map, sponge_map, label_every, label_color, coast=None):
+    """Coastline of land_map = (x, y, land), isobars every ISOBAR_STEP_HPA of the smoothed slp [hPa] on x, y (none if
+    None or not finite; every label_every-th labelled), absorber edges of sponge_map = (x, y, widths), limits x, y."""
+    bx, by, land = land_map
+    if land.min() < 0.5 < land.max():
+        cs = ax.contour(bx, by, land.T, levels=[0.5], **COAST_STYLE)
+        if coast:
+            cs.set(**coast)
+    if slp is not None and np.isfinite(slp).all():
+        step = ISOBAR_STEP_HPA
+        levels = np.arange(np.ceil(slp.min() / step), np.floor(slp.max() / step) + 1) * step
+        if levels.size > 1:
+            cs = ax.contour(x, y, slp.T, levels=levels, colors=ISOBAR_COLOR, linewidths=PRESSURE_LW)
+            if label_every:
+                ax.clabel(cs, cs.levels[::label_every], fontsize=6, fmt="%.0f", colors=label_color)
+    shade_sponges_map(ax, *sponge_map)
+    ax.set_xlim(x[0], x[-1])
+    ax.set_ylim(y[0], y[-1])
+    ax.xaxis.set_minor_locator(AutoMinorLocator())
+    ax.yaxis.set_minor_locator(AutoMinorLocator())
+
+
+def tprime_plane(dsz, it, kz, cutoff, tvar=None):
+    """T' on z slice kz: theta*exner, or the variable tvar, minus its separable zonal+meridional Butterworth low-pass
+    of cutoff [m]."""
+    if tvar is None:
+        th = dsz.theta_total.isel(time=it, z=kz).values
+        ex = dsz.exner_total.isel(time=it, z=kz).values
+        t = th * ex
+    else:
+        t = dsz[tvar].isel(time=it, z=kz).values
+    spacing = (float(dsz.x.values[1] - dsz.x.values[0]), float(dsz.y.values[1] - dsz.y.values[0]))
+    return t - filter.butterworth_lowpass_axes(t, spacing, cutoff)
+
+
+def plot_tprime_map(ax, dsz, it, kz, cmap, terr, S, factor=1.0, sections=True, variant="t", tvar=None, coast=None,
+                    isobars=True):
+    """Wind-map overlays without barbs (isobars unless `isobars` is False) over T' (zonal+meridional Butterworth
+    high-pass of theta*exner or of `tvar`); variant "tke": the TKE, "w": the unfiltered vertical wind."""
     x = dsz.x.values / 1e3
     y = dsz.y.values / 1e3
-    th = dsz.theta_total.isel(time=it, z=kz).values
-    ex = dsz.exner_total.isel(time=it, z=kz).values
-    t = th * ex
-    spacing = (float(dsz.x.values[1] - dsz.x.values[0]), float(dsz.y.values[1] - dsz.y.values[0]))
-    tp = t - filter.butterworth_lowpass_axes(t, spacing, S.cutoff)
-    pc = ax.pcolormesh(x, y, factor * tp.T, cmap=cmap, rasterized=True, **tprime_scale(S)[0])
-    draw_isobars(ax, x, y, dsz, it, kz, S.plevs[kz][::2], "grey", 0.28, S.reduce[kz])
-    draw_map_marks(ax, x, y, terr, S)
+    if variant == "tke":
+        field, scale = dsz.tke.isel(time=it, z=kz).values, tke_scale()[0]
+    elif variant == "w":
+        field, scale = dsz.uvelz.isel(time=it, z=kz).values, vertical_wind_scale(S)[0]
+    else:
+        field, scale = tprime_plane(dsz, it, kz, S.cutoff, tvar), tprime_scale(S)[0]
+    pc = ax.pcolormesh(x, y, factor * field.T, cmap=cmap, rasterized=True, **scale)
+    if isobars:
+        draw_isobars(ax, x, y, dsz, it, kz, S.plevs[kz][::2], "grey", 0.28, S.reduce[kz])
+    draw_map_marks(ax, x, y, terr, S, sections, coast)
     shade_sponges_map(ax, x, y, S.sponge)
     ax.xaxis.set_minor_locator(AutoMinorLocator())
     ax.yaxis.set_minor_locator(AutoMinorLocator())
@@ -348,8 +500,10 @@ def plot_tprime_map(ax, dsz, it, kz, cmap, terr, S, factor=1.0):
 
 
 def gw_field(ds, it, sel_dim, sel_idx, variant, dh_m, cutoff_m):
-    """GW colour field on a vertical slice: w, or T minus its Butterworth low-pass along the
+    """GW colour field on a vertical slice: w, the TKE, or T minus its Butterworth low-pass along the
     slice (horizontal only: jet-region mountain waves reach lambda_z ~ 30-45 km)."""
+    if variant == "tke":
+        return ds.tke.isel(time=it, **{sel_dim: sel_idx}).values
     if variant == "w":
         return ds.uvelz.isel(time=it, **{sel_dim: sel_idx}).values
     th = ds.theta_total.isel(time=it, **{sel_dim: sel_idx}).values
@@ -385,14 +539,15 @@ def isentrope_label_points(th_xz, x, zk, every=4):
     return levels, pts
 
 
-def lidar_curtain(sim, x_m, y_m, z0_m, records):
+def lidar_curtain(sim, x_m, y_m, z0_m, records, variant="t"):
     """Virtual-lidar T'(t, z) over the slices_x `records` in the column nearest (x_m, y_m): profiles on
-    a uniform z grid from z0_m to the top minus their Butterworth vertical low-pass (LIDAR_CUTOFF_M)."""
+    a uniform z grid from z0_m to the top minus their Butterworth vertical low-pass (LIDAR_CUTOFF_M);
+    variant "tke": the unfiltered TKE."""
     _, _, dsx = open_slices(sim)
     ix = nearest_index(dsx.x.values, x_m)
     jy = nearest_index(dsx.y.values, y_m)
     col = dsx.isel(x=ix, y=jy, time=records)
-    t_full = col.theta_total.values * col.exner_total.values
+    t_full = col.tke.values if variant == "tke" else col.theta_total.values * col.exner_total.values
     zcr = static_field(dsx.zcr.isel(x=ix, y=jy)).values
     times = col.time.values
     dsx.close()
@@ -401,8 +556,22 @@ def lidar_curtain(sim, x_m, y_m, z0_m, records):
     tp = np.full((len(times), len(zu)), np.nan)
     for i in range(len(times)):
         prof = np.interp(zu, zcr, t_full[i])
-        tp[i] = prof - filter.butterworth_lowpass_axes(prof, LIDAR_DZ_M, LIDAR_CUTOFF_M, axes=(0,))
+        tp[i] = prof if variant == "tke" else prof - filter.butterworth_lowpass_axes(
+            prof, LIDAR_DZ_M, LIDAR_CUTOFF_M, axes=(0,))
     return times, zu, tp
+
+
+def track_curtain(S, variant="t"):
+    """Store the flown track (trk_t, trk_x, trk_y, trk_dt) in S; return the virtual ALIMA T' (variant tke: TKE) along
+    it from S.lidar_zmin_m as (t [s], z [m], curtain), empty where no track sample lies within trk_dt."""
+    tke = variant == "tke"
+    track = plt_helper.read_track(f"{RUNDIR}/{S.sim}/track.nc", "tke" if tke else "temperature")
+    S.trk_t, S.trk_x, S.trk_y = track.trk_t, track.trk_x, track.trk_y
+    S.trk_dt = float(np.median(np.diff(track.trk_t)))
+    tp, t, z_km = plt_helper.alima_curtain(track, track.trk_profile, S.lidar_zmin_m / 1e3,
+                                           None if tke else plt_helper.ALIMA_VERT_CUTOFF_KM)
+    tp[plt_helper.track_gap(t, track.trk_t, S.trk_dt)] = np.nan
+    return t, z_km * 1e3, tp
 
 
 def sim_reftime(sim):
@@ -439,10 +608,9 @@ def sponge_params(sim):
     return {"wx": 0.0, "wy": 0.0, "wtop": 0.0}
 
 
-def shade_sponges_map(ax, x, y, sp):
-    """Thin dotted line along the absorber inner edge (a rectangle when both wx,wy>0)."""
-    kw = dict(color=SPONGE_COLOR, lw=SPONGE_LW, ls=SPONGE_LS, zorder=3.0,
-              solid_capstyle="butt")
+def shade_sponges_map(ax, x, y, sp, **style):
+    """Thin dotted line along the absorber inner edge (a rectangle when both wx,wy>0); style overrides its keywords."""
+    kw = {**dict(color=SPONGE_COLOR, lw=SPONGE_LW, ls=SPONGE_LS, zorder=3.0, solid_capstyle="butt"), **style}
     wx, wy = sp["wx"] / 1e3, sp["wy"] / 1e3
     x0, x1, y0, y1 = x[0], x[-1], y[0], y[-1]
     xin0, xin1, yin0, yin1 = x0 + wx, x1 - wx, y0 + wy, y1 - wy
@@ -488,23 +656,27 @@ def cube_footprints(sim):
     return rects
 
 
-def plot_speed_map(ax, dsz, it, kz, lev, cmap, terr, barbcolor, S, barb_kz=None):
-    """Wind-speed map with isobars, barbs, absorber edges, coastline, section lines and cube boxes."""
+def plot_speed_map(ax, dsz, it, kz, lev, cmap, terr, barbcolor, S, barb_kz=None, sections=True, coast=None,
+                   barbs=True, isobar_labels=True):
+    """Wind-speed map with isobars (labelled unless `isobar_labels` is False), barbs (unless `barbs` is False), absorber
+    edges, coastline, section lines (unless `sections` is False) and cube boxes."""
     x = dsz.x.values / 1e3
     y = dsz.y.values / 1e3
     u = dsz.uvelx.isel(time=it, z=kz).values
     v = dsz.uvely.isel(time=it, z=kz).values
     spd = np.sqrt(u**2 + v**2)
-    cf = ax.contourf(x, y, spd.T, levels=lev, cmap=cmap, norm=level_norm(lev, cmap), extend="max")
-    draw_isobars(ax, x, y, dsz, it, kz, S.plevs[kz], "black", PRESSURE_LW, S.reduce[kz])
-    s = S.barb_stride
-    kb = kz if barb_kz is None else barb_kz
-    ub = dsz.uvelx.isel(time=it, z=kb).values
-    vb = dsz.uvely.isel(time=it, z=kb).values
-    ax.barbs(x[::s], y[::s], ub[::s, ::s].T, vb[::s, ::s].T, length=4.5,
-             linewidth=0.6, color=barbcolor)
+    fine = plt_helper.halved_bins(lev)
+    cf = ax.contourf(x, y, spd.T, levels=fine, cmap=cmap, norm=level_norm(fine, cmap), extend="max")
+    draw_isobars(ax, x, y, dsz, it, kz, S.plevs[kz], "black", PRESSURE_LW, S.reduce[kz], isobar_labels)
+    if barbs:
+        s = S.barb_stride
+        kb = kz if barb_kz is None else barb_kz
+        ub = dsz.uvelx.isel(time=it, z=kb).values
+        vb = dsz.uvely.isel(time=it, z=kb).values
+        ax.barbs(x[::s], y[::s], ub[::s, ::s].T, vb[::s, ::s].T, length=4.5,
+                 linewidth=0.6, color=barbcolor)
     shade_sponges_map(ax, x, y, S.sponge)
-    draw_map_marks(ax, x, y, terr, S)
+    draw_map_marks(ax, x, y, terr, S, sections, coast)
     ax.xaxis.set_minor_locator(AutoMinorLocator())
     ax.yaxis.set_minor_locator(AutoMinorLocator())
     return cf
@@ -525,16 +697,15 @@ def utc_of(S, t_s):
     return np.datetime64(S.t0) + np.timedelta64(int(t_s), "s")
 
 
-def run_settings(sim, variant, region=None):
-    """Region table entry plus everything derived from the run itself."""
+def run_settings(sim, variant, region=None, extra_levels_m=()):
+    """Region table entry plus everything derived from the run itself; isobar levels also for the maps at extra_levels_m."""
     reg = region_settings(sim, region)
     dsz, dsy, dsx = open_slices(sim)
     frames, _, rec_x = common_records(sim, (dsz, dsy, dsx))
     x_yz, y_xz = section_positions(dsx, dsy, reg)
-    z = dsz.z.values
-    kz_tprime = tuple(nearest_index(z, lev) for lev in reg["tprime_levels_m"])
-    kz_wind = tuple(nearest_index(z, lev) for lev in reg["wind_levels_m"])
-    kz_maps = sorted(set(kz_tprime + kz_wind))
+    kz_tprime = tuple(plain_level_index(dsz, lev) for lev in reg["tprime_levels_m"])
+    kz_wind = tuple(plain_level_index(dsz, lev) for lev in reg["wind_levels_m"])
+    kz_maps = sorted(set(kz_tprime + kz_wind + tuple(plain_level_index(dsz, lev) for lev in extra_levels_m)))
     reduce = {kz: terrain_following(dsz, kz) for kz in kz_maps}
     S = SimpleNamespace(
         **reg, sim=sim, variant=variant, region=region_key(sim, region),
@@ -546,8 +717,15 @@ def run_settings(sim, variant, region=None):
                 for kz in kz_maps},
         times=dsz.time.values, frames=frames,
         rects=cube_footprints(sim), sponge=sponge_params(sim))
+    if variant == "tke":
+        S.lidar_zmin_m = 0.0
     dsz.close(); dsy.close(); dsx.close()
-    S.cur_t, S.cur_z, S.cur_tp = lidar_curtain(sim, x_yz, y_xz, S.lidar_zmin_m, rec_x)
+    if S.lidar_curtain == "track":
+        S.cur_t, S.cur_z, S.cur_tp = track_curtain(S, variant)
+        S.cur_span_h = (float(S.times[frames[0]]) / 3600.0, float(S.times[frames[-1]]) / 3600.0)
+    else:
+        S.cur_t, S.cur_z, S.cur_tp = lidar_curtain(sim, x_yz, y_xz, S.lidar_zmin_m, rec_x, variant)
+        S.cur_span_h = (float(np.nanmin(S.cur_t)) / 3600.0, float(np.nanmax(S.cur_t)) / 3600.0)
     days = {str(utc_of(S, S.times[it]))[:10] for it in (frames[0], frames[-1])}
     S.multi_day = len(days) > 1
     return S
@@ -567,6 +745,40 @@ def utc_stamp(S, t_s):
     return utc.astype("datetime64[s]").item().strftime(f"{DATE_FORMAT} %H:%M")
 
 
+def colorbar_axes(fig, gs, w_map, first_w=2, single=False):
+    """Colorbar axes (|v_h| of g, of h-i, T', w; None where absent) of the bottom strip: one row with `single` (T', w,
+    |v_h| under g, h, i) or without a w map, else two rows with T' under the map columns left of column first_w."""
+    if single:
+        cax_tp, cax_w, cax_up = (fig.add_subplot(gs[4, col]).inset_axes(W_MAP_CBAR_BOX) if col != 1 or w_map else None
+                                 for col in range(3))
+        return None, cax_up, cax_tp, cax_w
+    if not w_map:
+        return [fig.add_subplot(gs[4, col]).inset_axes(CBAR_BOX) for col in range(3)] + [None]
+    split = max(first_w, 1)
+    return [fig.add_subplot(cell).inset_axes(W_MAP_CBAR_BOX)
+            for cell in (gs[4, 0], gs[4, 1:], gs[5, :split], gs[5, split:])]
+
+
+def curtain_label(S):
+    """Name and quantity of the panel-c curtain: the virtual ALIMA product along the track or the lidar column."""
+    if S.lidar_curtain == "track":
+        cutoff = plt_helper.ALIMA_VERT_CUTOFF_KM
+        quantity = "TKE" if S.variant == "tke" else rf"$T'_{{\lambda_z<{cutoff:g}\,\mathrm{{km}}}}$"
+        return f"virtual {S.site} {plt_helper.ALIMA_PRODUCT} {quantity}"
+    if S.variant == "tke":
+        return f"{S.site} TKE"
+    return rf"{S.site} $T'_{{\mathrm{{BWF\,{LIDAR_CUTOFF_M/1e3:.0f}\,km}}}}$"
+
+
+def draw_flight_marks(axes, S, tval):
+    """Flown track up to model time tval on each map, the aircraft at its tip while a track sample lies within trk_dt
+    before tval (none before the track starts, after it ends or while the aircraft is outside the domain)."""
+    k = plt_helper.track_index(S, tval)
+    aircraft = k >= 0 and tval - S.trk_t[k] <= S.trk_dt
+    for ax in axes:
+        plt_helper.draw_flight(ax, S, k, AIRCRAFT_FONTSIZE, FLIGHT_STYLE, FLIGHT_ZORDERS, AIRCRAFT_HALO_LW, aircraft)
+
+
 def render_frame(args):
     """Render and save one 9-panel frame; args = (time index, output dir, run settings)."""
     it, outdir, S = args
@@ -577,15 +789,24 @@ def render_frame(args):
     terr = surface_height(dsz)
     xname, yname = S.axis_names
 
-    tp_cmap = cmaps.get_wave_cmap()
-    gw_cmap = cmaps.get_vik_white_cmap() if S.variant == "w" else tp_cmap
-    tp_scale, tp_ticks, tp_format = tprime_scale(S)
-    gw_scale = {"vmin": -S.w_clim, "vmax": S.w_clim} if S.variant == "w" else tp_scale
+    tke = S.variant == "tke"
+    track = S.lidar_curtain == "track"
+    map_vars = ("tke",) * 3 if tke else S.map_vars
+    w_map = "w" in map_vars
+    single = S.speed_cmap is not None
+    two_rows = w_map and not single
+    tp_cmap = TKE_CMAP if tke else cmaps.get_wave_cmap()
+    w_cmap = cmaps.get_vik_white_cmap()
+    gw_cmap = w_cmap if S.variant == "w" else tp_cmap
+    tp_scale, tp_ticks, tp_format = tke_scale() if tke else tprime_scale(S)
+    gw_scale = vertical_wind_scale(S)[0] if S.variant == "w" else tp_scale
 
-    fig = plt.figure(figsize=plt_helper.macro_block_figsize(*FIG_SIZE_IN, FIG_DPI),
-                     constrained_layout=True)
+    fig = plt.figure(figsize=plt_helper.macro_block_figsize(
+        FIG_SIZE_IN[0], FIG_SIZE_IN[1] + (W_MAP_EXTRA_HEIGHT_IN if two_rows else 0.0), FIG_DPI),
+        constrained_layout=True)
     fig.get_layout_engine().set(w_pad=0.01, h_pad=0.01, wspace=0.01, hspace=0.01)
-    gs = fig.add_gridspec(5, 3, height_ratios=[1.15, 1.0, 0.012, 1.0, 0.06])
+    gs = fig.add_gridspec(len(FIG_HEIGHT_RATIOS) + two_rows, 3,
+                          height_ratios=list(FIG_HEIGHT_RATIOS) + [FIG_HEIGHT_RATIOS[-1]] * two_rows)
     ax_a = fig.add_subplot(gs[0, 0])
     ax_b = fig.add_subplot(gs[0, 1])
     ax_c = fig.add_subplot(gs[0, 2])
@@ -595,12 +816,10 @@ def render_frame(args):
     ax_g = fig.add_subplot(gs[3, 0])
     ax_h = fig.add_subplot(gs[3, 1])
     ax_i = fig.add_subplot(gs[3, 2])
-    cax_low = fig.add_subplot(gs[4, 0]).inset_axes([0.06, 0.3, 0.88, 0.55])
-    cax_up = fig.add_subplot(gs[4, 1]).inset_axes([0.06, 0.3, 0.88, 0.55])
-    cax_tp = fig.add_subplot(gs[4, 2]).inset_axes([0.06, 0.3, 0.88, 0.55])
+    cax_low, cax_up, cax_tp, cax_w = colorbar_axes(fig, gs, w_map, map_vars.index("w") if w_map else 2, single)
     map_axes = (ax_d, ax_e, ax_f, ax_g, ax_h, ax_i)
     for h in fig.axes:
-        if h not in (ax_a, ax_b, ax_c) + map_axes + (cax_low, cax_up, cax_tp):
+        if h not in (ax_a, ax_b, ax_c) + map_axes + (cax_low, cax_up, cax_tp, cax_w):
             h.axis("off")
 
     x = dsy.x.values / 1e3
@@ -621,7 +840,7 @@ def render_frame(args):
     ax_a.axvline(S.x_yz / 1e3, color="black", ls="--", lw=0.8)
     shade_sponges_section(ax_a, x, float(zk[-1]), S.sponge, "wx")
     panel_letter(ax_a, "a")
-    d_extra = "" if S.variant == "w" else rf", $T'$: $\lambda_h<{S.cutoff/1e3:.0f}$ km"
+    d_extra = {"w": "", "tke": ", TKE"}.get(S.variant, rf", $T'$: $\lambda_h<{S.cutoff/1e3:.0f}$ km")
     panel_label(ax_a, f"y: {dsy.y.values[S.jy]/1e3:.0f} km" + d_extra)
     ax_a.set_ylabel("altitude z / km")
     ax_a.xaxis.tick_top()
@@ -651,14 +870,18 @@ def render_frame(args):
     ax_b.tick_params(labelleft=False)
 
     th_h = np.array(S.cur_t) / 3600.0
+    if track:
+        ax_c.set_facecolor(LIDAR_BLIND_COLOR)
     pc_c = ax_c.pcolormesh(th_h, np.array(S.cur_z) / 1e3, np.array(S.cur_tp).T, cmap=tp_cmap,
                            rasterized=True, **tp_scale)
     if S.lidar_zmin_m > 0.0:
         ax_c.axhspan(float(zk[0]), S.lidar_zmin_m / 1e3, color=LIDAR_BLIND_COLOR, lw=0, zorder=0)
     ax_c.axvline(tval / 3600.0, color="black", lw=1.2)
     ax_c.set_ylim(float(zk[0]), float(zk[-1]))   # same altitude range as panels a and b
-    site_label = rf"{S.site} $T'_{{\mathrm{{BWF\,{LIDAR_CUTOFF_M/1e3:.0f}\,km}}}}$"
-    if S.multi_day:
+    if track:
+        ax_c.set_xlim(*S.cur_span_h)
+    site_label = curtain_label(S)
+    if S.multi_day or track:
         panel_label(ax_c, f"{site_label}\n{utc_stamp(S, tval)} UTC", y=YPP_TOP, va="top")
     else:
         panel_label(ax_c, f"{site_label}  |  {utc_stamp(S, tval)} UTC")
@@ -669,7 +892,7 @@ def render_frame(args):
     ax_c.set_ylabel("altitude z / km")
     ax_c.yaxis.tick_right()
     ax_c.yaxis.set_label_position("right")
-    hh = hour_ticks(np.nanmin(S.cur_t) / 3600.0, np.nanmax(S.cur_t) / 3600.0)
+    hh = hour_ticks(*S.cur_span_h)
     ax_c.set_xticks(hh)
     ax_c.set_xticklabels([f"{h:.0f} h" for h in hh], fontsize=7)
     ax_c.tick_params(axis="x", direction="in", pad=-14)
@@ -679,23 +902,33 @@ def render_frame(args):
     secx.set_xticklabels([str(utc_of(S, h * 3600))[11:16] for h in hh], fontsize=7)
     secx.set_xlabel("UTC")
 
-    for ax, kz, factor, let in zip((ax_d, ax_e, ax_f), S.kz_tprime, S.tprime_factors, "def"):
-        plot_tprime_map(ax, dsz, it, kz, tp_cmap, terr, S, factor)
+    factors = (1.0, 1.0, 1.0) if tke else S.tprime_factors
+    mixed = len(set(map_vars)) > 1
+    meshes = {}
+    for ax, kz, factor, var, let in zip((ax_d, ax_e, ax_f), S.kz_tprime, factors, map_vars, "def"):
+        meshes[var] = plot_tprime_map(ax, dsz, it, kz, w_cmap if var == "w" else tp_cmap, terr, S, factor, variant=var)
         panel_letter(ax, let)
-        tag = "" if factor == 1.0 else rf", $T'\times{factor:g}$"
+        tag = (MAP_VAR_TAGS[var] if mixed else "") + ("" if factor == 1.0 else rf", $T'\times{factor:g}$")
         panel_label(ax, f"z: {km_label(dsz.z.values[kz])} km" + tag)
 
     kz_low, kz_mid, kz_top = S.kz_wind
-    cf_low = plot_speed_map(ax_g, dsz, it, kz_low, S.speed_lev_low, cmc.tokyo,
-                            terr, "white", S, barb_kz=S.kz_sfc)
+    if single:
+        cmap_low = cmap_up = cmaps.get_avalanche_report_cmap(S.speed_cmap, len(S.speed_lev_up) - 1)
+        barb_color = BARB_COLOR
+    else:
+        cmap_low, cmap_up, barb_color = cmc.tokyo, cmc.batlow, TWO_SCALE_BARB_COLOR
+    cf_low = plot_speed_map(ax_g, dsz, it, kz_low, S.speed_lev_low, cmap_low,
+                            terr, barb_color, S, barb_kz=S.kz_sfc)
     panel_letter(ax_g, "g")
     panel_label(ax_g, f"z: {km_label(dsz.z.values[kz_low])} km")
-    cf_up = plot_speed_map(ax_h, dsz, it, kz_mid, S.speed_lev_up, cmc.batlow, terr, "white", S)
+    cf_up = plot_speed_map(ax_h, dsz, it, kz_mid, S.speed_lev_up, cmap_up, terr, barb_color, S)
     panel_letter(ax_h, "h")
     panel_label(ax_h, f"z: {km_label(dsz.z.values[kz_mid])} km")
-    plot_speed_map(ax_i, dsz, it, kz_top, S.speed_lev_up, cmc.batlow, terr, "white", S)
+    plot_speed_map(ax_i, dsz, it, kz_top, S.speed_lev_up, cmap_up, terr, barb_color, S)
     panel_letter(ax_i, "i")
     panel_label(ax_i, f"z: {km_label(dsz.z.values[kz_top])} km")
+    if track:
+        draw_flight_marks(map_axes, S, tval)
 
     for ax in (ax_d, ax_e, ax_f):
         ax.tick_params(labelbottom=False)
@@ -706,13 +939,22 @@ def render_frame(args):
     for ax in (ax_g, ax_h, ax_i):
         ax.set_xlabel(f"{xname} / km")
 
-    fig.colorbar(cf_low, cax=cax_low, orientation="horizontal",
-                 label=rf"$|\mathbf{{v}}_h|$ ({km_label(dsz.z.values[kz_low])} km) / m$\,$s$^{{-1}}$")
-    fig.colorbar(cf_up, cax=cax_up, orientation="horizontal", ticks=S.speed_ticks_up,
-                 label=rf"$|\mathbf{{v}}_h|$ ({km_label(dsz.z.values[kz_mid])}, "
-                       rf"{km_label(dsz.z.values[kz_top])} km) / m$\,$s$^{{-1}}$")
-    fig.colorbar(pc_c, cax=cax_tp, orientation="horizontal", label=r"$T'$ / K", extend="both",
+    if single:
+        fig.colorbar(cf_up, cax=cax_up, orientation="horizontal", ticks=S.speed_ticks_up, label=WIND_LABEL)
+    else:
+        fig.colorbar(cf_low, cax=cax_low, orientation="horizontal", ticks=S.speed_lev_low[::2],
+                     label=rf"$|\mathbf{{v}}_h|$ ({km_label(dsz.z.values[kz_low])} km) / m$\,$s$^{{-1}}$")
+        fig.colorbar(cf_up, cax=cax_up, orientation="horizontal",
+                     ticks=S.speed_lev_up[::2] if S.speed_ticks_up is None else S.speed_ticks_up,
+                     label=rf"$|\mathbf{{v}}_h|$ ({km_label(dsz.z.values[kz_mid])}, "
+                           rf"{km_label(dsz.z.values[kz_top])} km) / m$\,$s$^{{-1}}$")
+    fig.colorbar(pc_c, cax=cax_tp, orientation="horizontal", label=TKE_LABEL if tke else r"$T'$ / K",
+                 extend="max" if tke else "both",
                  ticks=tp_ticks, format=tp_format)
+    if w_map:
+        _, w_ticks, w_format = vertical_wind_scale(S)
+        fig.colorbar(meshes["w"], cax=cax_w, orientation="horizontal", label=W_LABEL, extend="both", ticks=w_ticks,
+                     format=w_format)
 
     fig.savefig(f"{outdir}/frame_{it:04d}.png", dpi=FIG_DPI)
     plt.close(fig)
@@ -721,14 +963,14 @@ def render_frame(args):
 
 
 def main():
-    """dyn_overview.py SIM [notest] [w|t] [wind|tprime] [--region=KEY]: test frame, or all frames + mp4."""
+    """dyn_overview.py SIM [notest] [w|t|tke] [wind|tprime] [--region=KEY]: test frame, or all frames + mp4."""
     sim = sys.argv[1]
     full = "notest" in sys.argv[2:]
-    variant = "w" if "w" in [a for a in sys.argv[2:] if a in ("w", "t")] else "t"
+    variant = next((v for v in VARIANTS if v in sys.argv[2:]), "t")
     mode = "tprime" if "tprime" in sys.argv[2:] else "wind"
     region = next((a.split("=", 1)[1] for a in sys.argv[2:] if a.startswith("--region=")), None)
     tag = "" if region is None else f"_{region}"
-    outdir = f"{OUTBASE}/{sim}_dyn_{variant}_{mode}{tag}"
+    outdir = f"{OUTBASE}/dyn_{variant}_{mode}{tag}_{sim}"
     os.makedirs(outdir, exist_ok=True)
 
     S = with_retries(run_settings, sim, variant, region)
@@ -736,26 +978,23 @@ def main():
     origin = "--region" if region is not None else "sim-name prefix"
     print(f"[i] region {S.region!r} ({origin}) -> site {S.site}; sections x={S.x_yz/1e3:.1f} km, "
           f"y={S.y_xz/1e3:.1f} km; T' high-pass {S.cutoff/1e3:.0f} km", flush=True)
+    if S.lidar_curtain == "track":
+        print(f"[i] panel c: virtual ALIMA curtain along track.nc, {S.trk_t.size} samples "
+              f"{utc_stamp(S, S.trk_t[0])} to {utc_stamp(S, S.trk_t[-1])} UTC, "
+              f"{np.isfinite(S.cur_tp).any(axis=1).sum()} of {len(S.cur_t)} curtain profiles with data", flush=True)
     print(f"[i] isobars reduced to the nominal height on z-slice indices "
           f"{[k for k, r in S.reduce.items() if r]}; last complete record {S.frames[-1]} at "
           f"{S.times[S.frames[-1]] / 3600:.2f} h", flush=True)
     frames = S.frames if full else [S.frames[-1]]
     if full:
-        for f in glob.glob(f"{outdir}/*.png"):
-            os.remove(f)
+        plt_helper.clear_pngs(outdir)
     print(f"[i] {sim} variant={variant} mode={mode}: rendering {len(frames)} frame(s)", flush=True)
     sp = S.sponge
     print(f"[i] sponges: wx={sp['wx']/1e3:.0f} km, wy={sp['wy']/1e3:.0f} km, wtop={sp['wtop']/1e3:.0f} km")
-    args = [(it, outdir, S) for it in frames]
-    if len(args) == 1:
-        with_retries(render_frame, args[0])
-    else:
-        with Pool(NPROC) as pool:
-            for it in pool.imap_unordered(partial(with_retries, render_frame), args):
-                print(f"[ok] frame {it}", flush=True)
+    render_records(render_frame, [(it, outdir, S) for it in frames], NPROC)
 
     if full:
-        plt_helper.create_animation(outdir, f"dyn_{variant}_{mode}_{sim}{tag}.mp4", fps=FPS)
+        plt_helper.create_animation(outdir, fps=FPS)
 
 
 if __name__ == "__main__":

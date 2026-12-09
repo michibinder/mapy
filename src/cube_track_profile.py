@@ -1107,10 +1107,10 @@ def run_animation(simulation_name, cube_index=0, render_all=True):
     state, time_indices = build_state(simulation_name, cube_index)
 
     tag = "" if PROFILE_TRACK_FIELD == "w" else f"_{PROFILE_TRACK_FIELD}"
-    out_dir = ct.ANIMATION_ROOT / f"{simulation_name}_trackprof{int(cube_index)}{tag}"
+    out_dir = ct.ANIMATION_ROOT / f"cube_trackprof_cube{int(cube_index)}{tag}_{simulation_name}"
     frames_dir = ct.clear_frame_directory(out_dir)
     state["frames_dir"] = str(frames_dir)
-    outfile = out_dir / f"anime_trackprof_{simulation_name}_cube{int(cube_index)}{tag}.mp4"
+    outfile = out_dir / f"{out_dir.name}.mp4"
 
     if not render_all:
         time_indices = [time_indices[-1]]
@@ -1147,7 +1147,7 @@ def run_animation(simulation_name, cube_index=0, render_all=True):
         print(f"[i]  Wrote {outfile}")
 
     if PROFILE_TRACK_FIELD == "l2seg":
-        scatter_path = out_dir / f"sizespeed_{simulation_name}_cube{int(cube_index)}{tag}.png"
+        scatter_path = out_dir / f"sizespeed_cube{int(cube_index)}{tag}_{simulation_name}.png"
         render_size_speed_figure(state, scatter_path)
 
     print("[i]  Done.")

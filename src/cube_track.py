@@ -23,7 +23,7 @@ Right panel : time series of the ensemble speed of the tracked features -- media
               flow-relative frame (feature velocity minus the box-mean wind at the level; dashed).
               A vertical cursor marks the frame currently shown on the left.
 
-Alongside the mp4, a per-run scatter figure (speedsize_<sim>_cube<N>.png + .csv of the per-track
+Alongside the mp4, a per-run scatter figure (speedsize_cube<N>_<sim>.png + .csv of the per-track
 table) is written: one row per level, scattering each propagating track's median ground speed
 against (left column) the equivalent diameter of the connected super-threshold detection-field
 region it rides on and (right column) the local horizontal wind speed |u_h| at the feature -- the
@@ -174,7 +174,7 @@ def _build_methods():
 METHODS = _build_methods()
 FIELDS_IN_USE = tuple(dict.fromkeys(m["field"] for m in METHODS))
 
-# Per-track scatter figure (written alongside the mp4 as speedsize_<sim>_cube<N>.png/.csv), one row
+# Per-track scatter figure (written alongside the mp4 as speedsize_cube<N>_<sim>.png/.csv), one row
 # per level, two columns: median ground speed vs feature size (LEFT) and vs the local horizontal
 # wind speed |u_h| sampled at the feature positions (RIGHT, with a 1:1 "pure advection" line and a
 # vertical ambient-wind line). Size = equivalent diameter 2*sqrt(area/pi) of the 8-connected region
@@ -1100,10 +1100,10 @@ def run_animation(simulation_name, cube_index=0, render_all=True):
     simulation_name = os.path.basename(os.path.normpath(simulation_name))
     state, time_indices = build_state(simulation_name, cube_index)
 
-    out_dir = ANIMATION_ROOT / f"{simulation_name}_track{int(cube_index)}"
+    out_dir = ANIMATION_ROOT / f"cube_track_cube{int(cube_index)}_{simulation_name}"
     frames_dir = clear_frame_directory(out_dir)
     state["frames_dir"] = str(frames_dir)
-    outfile = out_dir / f"anime_track_{simulation_name}_cube{int(cube_index)}.mp4"
+    outfile = out_dir / f"{out_dir.name}.mp4"
 
     if not render_all:
         time_indices = [time_indices[-1]]
@@ -1138,7 +1138,7 @@ def run_animation(simulation_name, cube_index=0, render_all=True):
             shutil.move(str(generated), str(outfile))
         print(f"[i]  Wrote {outfile}")
 
-    scatter_path = out_dir / f"speedsize_{simulation_name}_cube{int(cube_index)}.png"
+    scatter_path = out_dir / f"speedsize_cube{int(cube_index)}_{simulation_name}.png"
     render_speed_size_figure(state, scatter_path)
     pooled = pd.concat([lev["speed_size"] for lev in state["levels"]], ignore_index=True)
     if len(pooled):

@@ -1,6 +1,16 @@
-from matplotlib.colors import LinearSegmentedColormap, to_rgb
+from matplotlib.colors import LinearSegmentedColormap, ListedColormap, to_rgb
 import matplotlib.pyplot as plt
 import numpy as np
+
+AVALANCHE_REPORT_SCALES = {
+    "new_snow": ('#fffffe', '#ffffb3', '#b0ffbc', '#8cffff', '#03cdff', '#0481ff', '#035bbe', '#784bff', '#cc0ce8'),
+    "snow_temp": ('#9f80ff', '#784bff', '#035bbe', '#0481ff', '#03cdff', '#8cffff', '#b0ffbc', '#ffff67', '#ffbe82',
+                  '#ff9a35', '#ff5536', '#ff0505', '#fa3796'),
+    "snow_temp_v2": ('#035bbe', '#0481ff', '#03cdff', '#8cffff', '#b0ffbc', '#ffff67', '#ffbe82', '#ff9a35', '#ff5536',
+                     '#ff0505', '#fa3796', '#cc0ce8'),
+    "snow_height": ('#ff6464', '#ffa0a0', '#ffd2d2', '#fffffe', '#ffffb3', '#b0ffbc', '#8cffff', '#03cdff', '#0481ff',
+                    '#035bbe', '#784bff', '#cc0ce8'),
+}
 
 def get_terrain_cmap():
     c0 = '#2351b7'
@@ -154,3 +164,10 @@ def get_purplegold_cmap():
         (0.65, c4), (0.8, c5), (1.0, c6)
     ]
     return LinearSegmentedColormap.from_list('purplegold', colors=colors, N=256)
+
+
+def get_avalanche_report_cmap(name, n=None):
+    """Class colours of an avalanche.report weather-map scale (AVALANCHE_REPORT_SCALES) as a smooth gradient, or as n
+    discrete colours sampled evenly along it (first and last class colour kept)."""
+    gradient = LinearSegmentedColormap.from_list(name, AVALANCHE_REPORT_SCALES[name], N=256)
+    return gradient if n is None else ListedColormap(gradient(np.linspace(0.0, 1.0, n)), name=name)
