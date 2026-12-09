@@ -14,29 +14,29 @@ import plt_helper
 
 SCRATCH = Path("/e/scratch/gwturb/binder5") if ON_JUPITER else Path("/scratch/b/b309199")
 
-IFS_FILE = SCRATCH / "ifs-data/ifs_iceland_south_t106_26112212-ml-int.nc"
-COLUMN_LATLON = (62.5, -18.5)
-TIME_UTC = "2026-11-26T15:00"
-SITE = "iceland"
-COLUMN_TAG = "fc2212_625N185W"
+IFS_FILE = BASE / "data/ifs-data/ifs_janmayen_26120612-ml-int.nc"
+COLUMN_LATLON = (70.9, -9.2)
+TIME_UTC = "2026-12-08T10:00"
+SITE = "janmayen"
+COLUMN_TAG = "fc0612_709N092W"
 
 NZ = 1801
 DZ = 50.0
 
-SMOOTH_SIGMA_KM = 1.5
-SMOOTH_ONSET_KM = (11.0, 13.0)
+SMOOTH_SIGMA_KM = 2.5
+SMOOTH_ONSET_KM = (14.0, 18.0)
 N2_MIN = 1.0e-5
 
 LOW_LAYER_M = (1000.0, 3000.0)
-MOUNTAIN_H0_M = 1700.0
-MOUNTAIN_A_M = 10000.0
+MOUNTAIN_H0_M = 2231.4
+MOUNTAIN_A_M = 4000.0
 
 SHEAR_RANGES_KM = ((0.0, 1.0), (1.0, 14.0), (14.0, 90.0))
 TABLE_HEIGHTS_KM = (0.0, 1.5, 5.0, 10.0, 12.0, 20.0, 30.0, 50.0, 70.0)
 HYDROSTATIC_CHECK_TOP_M = 30000.0
 
 OUT_DIR = BASE / "mapy/data/envs"
-FIG_DIR = BASE / "claude/tmp/iceland_idealized/profiles_1d"
+FIG_DIR = BASE / "claude/tmp/janmayen_261208"
 
 FIG_SIZE = (9.0, 7.5)
 FIG_DPI = 200
@@ -134,12 +134,19 @@ def directional_critical_level(zmodel, component):
     return None
 
 
+def gradient_richardson(z, first, second, n2, shear2_min=0.0):
+    """Gradient Richardson number (infinite where the squared shear is below shear2_min) and shear magnitude of two
+    wind components."""
+    shear2 = np.gradient(first, z) ** 2 + np.gradient(second, z) ** 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ri = np.where(shear2 < shear2_min, np.inf, n2 / shear2)
+    return ri, np.sqrt(shear2)
+
+
 def richardson_and_n2(zmodel, profile):
     """Gradient Richardson number and N^2 of a (t, u, v) profile."""
     n2 = n2_from_t(zmodel, profile["t"])
-    shear2 = np.gradient(profile["u"], zmodel) ** 2 + np.gradient(profile["v"], zmodel) ** 2
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return n2 / shear2, n2
+    return gradient_richardson(zmodel, profile["u"], profile["v"], n2)[0], n2
 
 
 def print_minimum(label, zmodel, values, mask):

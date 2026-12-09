@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
-from build_background_1d import BASE, CP, G, hydrostatic, smoothstep, write_profile
+from build_background_1d import BASE, CP, G, P0, RD, write_profile
 from build_background_1d_ifs import (along_wind_component, draw_direction, draw_n, draw_speed, draw_temperature,
-                                     forcing_wind, richardson_and_n2, speed_and_direction)
+                                     forcing_wind, gradient_richardson, richardson_and_n2, speed_and_direction)
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 import matplotlib.pyplot as plt
@@ -17,6 +17,7 @@ import plt_helper
 
 NZ = 1801
 DZ = 50.0
+DEFINITION = "gauss-1"
 
 OUT_DIR = BASE / "mapy/data/envs"
 FIG_DIR = BASE / "claude/tmp/sgw_sensitivity/profile"
@@ -24,58 +25,62 @@ REFERENCE_NC = BASE / "mapy/data/envs/ifs_iceland_261126T15_fc2212_625N185W_vsm1
 REFERENCE_LABEL = "IFS 62.5N 18.5W"
 STYLE_FILE = BASE / "mapy/src/latex_default.mplstyle"
 
-DEFAULT_PROFILE = {
-    "forcing_from_deg": 270.0,
-    "u_forcing": 25.0,
-    "u_jet": 40.0,
-    "z_jet": 9500.0,
-    "jet_depth_below": 6500.0,
-    "jet_depth_above": 3000.0,
-    "z_shear_bottom": 9500.0,
-    "z_shear_top": 19500.0,
-    "u_aloft": 20.0,
-    "turn_deg": 180.0,
-    "t_surface": 283.0,
-    "p_surface": 100000.0,
-    "n_troposphere": 0.012,
-    "n_stratosphere": 0.0206,
-    "z_tropopause": 9500.0,
-    "tropopause_depth": 1000.0,
+WIND_KEYS = ("surface", "jet", "z_jet", "aloft", "z_aloft")
+WIND_TOP_KEYS = ("top", "z_top")
+WIND_SPEED_KEYS = ("surface", "jet", "aloft", "top")
+WIND_COMPONENTS = ("u", "v")
+WIND_SPEED_LIMITS = (-80.0, 80.0)
+Z_JET_LIMITS = (3000.0, 40000.0)
+Z_NODE_MAX = 80000.0
+MIN_NODE_SPACING = 1500.0
+MIN_SURFACE_SPEED = 1.0
+WIDTH_DIVISOR = 3.0
+THERMO_KEYS = {
+    "two_layer": ("t_surface", "p_surface", "n_troposphere", "z_tropopause"),
+    "bacmeister_schoeberl": ("t0", "p_surface"),
 }
-PRESETS = {
-    "rev180": {},
-    "turn90": {"turn_deg": 90.0},
-    "icelike": {"forcing_from_deg": 154.0, "u_forcing": 23.0, "u_jet": 36.0, "jet_depth_above": 2500.0,
-                "z_shear_bottom": 10000.0, "z_shear_top": 22000.0, "u_aloft": 15.0, "turn_deg": 101.0},
-}
-PROFILE_RANGES = {
-    "forcing_from_deg": (0.0, 360.0),
-    "u_forcing": (5.0, 40.0),
-    "u_jet": (5.0, 80.0),
-    "z_jet": (5000.0, 40000.0),
-    "jet_depth_below": (500.0, 12000.0),
-    "jet_depth_above": (500.0, 30000.0),
-    "z_shear_bottom": (5000.0, 40000.0),
-    "z_shear_top": (6000.0, 60000.0),
-    "u_aloft": (0.0, 80.0),
-    "turn_deg": (0.0, 180.0),
+THERMO_OPTIONAL_KEYS = {"two_layer": (), "bacmeister_schoeberl": ("gamma",)}
+THERMO_RANGES = {
     "t_surface": (250.0, 300.0),
     "p_surface": (90000.0, 105000.0),
     "n_troposphere": (0.008, 0.016),
-    "n_stratosphere": (0.018, 0.024),
     "z_tropopause": (6000.0, 16000.0),
-    "tropopause_depth": (200.0, 4000.0),
+    "t0": (180.0, 300.0),
+    "gamma": (1.02, 1.67),
 }
-MIN_SHEAR_LAYER_DEPTH = 1000.0
+PRESETS = {
+    "sgw_s10j30z12a05z25": {
+        "wind": {"u": {"surface": 10.0, "jet": 30.0, "z_jet": 12000.0, "aloft": -5.0, "z_aloft": 25000.0},
+                 "v": {"surface": 0.0, "jet": 0.0, "z_jet": 12000.0, "aloft": 0.0, "z_aloft": 25000.0}},
+        "thermo": {"type": "two_layer", "t_surface": 280.0, "p_surface": 100000.0, "n_troposphere": 0.01,
+                   "z_tropopause": 10000.0},
+        "mountain": {"height_ref": 1500.0, "factors": [1.0]},
+        "grid": {"dx": 200.0, "dz": 100.0, "z_sponge": 60000.0}},
+    "g_t180": {
+        "wind": {"u": {"surface": 25.0, "jet": 40.0, "z_jet": 10000.0, "aloft": -10.0, "z_aloft": 18000.0},
+                 "v": {"surface": 0.0, "jet": 0.0, "z_jet": 10000.0, "aloft": 0.0, "z_aloft": 18000.0}},
+        "thermo": {"type": "two_layer", "t_surface": 280.0, "p_surface": 100000.0, "n_troposphere": 0.01,
+                   "z_tropopause": 10000.0},
+        "mountain": {"height_ref": 2400.0, "factors": [1.0]},
+        "grid": {"dx": 200.0, "dz": 100.0, "z_sponge": 60000.0}},
+    "g_t180j20": {
+        "wind": {"u": {"surface": 25.0, "jet": 40.0, "z_jet": 20000.0, "aloft": -10.0, "z_aloft": 28000.0},
+                 "v": {"surface": 0.0, "jet": 0.0, "z_jet": 20000.0, "aloft": 0.0, "z_aloft": 28000.0}},
+        "thermo": {"type": "two_layer", "t_surface": 280.0, "p_surface": 100000.0, "n_troposphere": 0.01,
+                   "z_tropopause": 10000.0},
+        "mountain": {"height_ref": 2400.0, "factors": [1.0]},
+        "grid": {"dx": 200.0, "dz": 100.0, "z_sponge": 60000.0}},
+}
 DEFAULT_MOUNTAIN = {"height_ref": 300.0, "factors": (1.0, 1.5, 2.0, 3.0), "halfwidth": 10000.0,
                     "ridge_length": 20000.0, "crest_angle_deg": 90.0}
 DEFAULT_GRID = {"dx": 400.0, "dz": 200.0, "z_sponge": 60000.0}
-MOUNTAIN_RANGES = {"height_ref": (10.0, 2500.0), "halfwidth": (5000.0, 30000.0), "ridge_length": (0.0, 200000.0),
+MOUNTAIN_RANGES = {"height_ref": (10.0, 4000.0), "halfwidth": (5000.0, 30000.0), "ridge_length": (0.0, 200000.0),
                    "crest_angle_deg": (0.0, 180.0)}
 GRID_RANGES = {"dx": (100.0, 2000.0), "dz": (25.0, 500.0), "z_sponge": (20000.0, 85000.0)}
 MAX_FACTORS = 8
 NAME_PATTERN = re.compile(r"[a-z0-9_]+")
-TOP_LEVEL_KEYS = ("name", "profile", "mountain", "grid")
+TOP_LEVEL_KEYS = ("name", "definition", "wind", "thermo", "mountain", "grid")
+REQUIRED_KEYS = ("name", "definition", "wind", "thermo")
 
 CRITICAL_TOL = 1.0e-3
 SHEAR2_MIN = 1.0e-12
@@ -97,7 +102,6 @@ SPONGE_SHADE = {"color": "0.85", "lw": 0}
 LEGEND_FONTSIZE = 6
 
 plt.style.use(str(STYLE_FILE))
-
 
 def as_number(where, value):
     """Finite float of a JSON number; raises ValueError otherwise."""
@@ -128,15 +132,60 @@ def check_range(where, value, limits):
         raise ValueError(f"{where} = {value!r} outside the valid range [{low:g}, {high:g}]")
 
 
-def validate_profile(profile):
-    """Profile section as floats in the key order of DEFAULT_PROFILE; raises on bad keys or values out of range."""
-    check_keys("profile", profile, DEFAULT_PROFILE, DEFAULT_PROFILE)
-    out = {key: as_number(f"profile.{key}", profile[key]) for key in DEFAULT_PROFILE}
-    for key, limits in PROFILE_RANGES.items():
-        check_range(f"profile.{key}", out[key], limits)
-    if out["z_shear_top"] < out["z_shear_bottom"] + MIN_SHEAR_LAYER_DEPTH:
-        raise ValueError(f"profile.z_shear_top = {out['z_shear_top']:g} must be at least z_shear_bottom + "
-                         f"{MIN_SHEAR_LAYER_DEPTH:g} = {out['z_shear_bottom'] + MIN_SHEAR_LAYER_DEPTH:g}")
+
+def gaussian_component(z, node):
+    """One wind component: Gaussian around the jet node, relaxing to the surface value below and to the aloft value
+    above; an optional top node adds a Gaussian step from the aloft to the top value above z_aloft."""
+    z_jet = node["z_jet"]
+    below = node["surface"] + (node["jet"] - node["surface"]) * np.exp(-0.5 * ((z - z_jet) / (z_jet / WIDTH_DIVISOR)) ** 2)
+    width_above = (node["z_aloft"] - z_jet) / WIDTH_DIVISOR
+    above = node["aloft"] + (node["jet"] - node["aloft"]) * np.exp(-0.5 * ((z - z_jet) / width_above) ** 2)
+    if "top" in node:
+        width_top = (node["z_top"] - node["z_aloft"]) / WIDTH_DIVISOR
+        step = 1.0 - np.exp(-0.5 * (np.maximum(z - node["z_aloft"], 0.0) / width_top) ** 2)
+        above = above + (node["top"] - node["aloft"]) * step
+    return np.where(z <= z_jet, below, above)
+
+
+def validate_wind_component(where, node):
+    """Wind component node as floats in key order, with the optional top node; raises on bad keys, ranges or
+    node order."""
+    check_keys(where, node, WIND_KEYS + WIND_TOP_KEYS, WIND_KEYS)
+    given_top = [key for key in WIND_TOP_KEYS if key in node]
+    if len(given_top) == 1:
+        raise ValueError(f"{where}: top and z_top must be given together")
+    out = {key: as_number(f"{where}.{key}", node[key]) for key in (*WIND_KEYS, *given_top)}
+    for key in WIND_SPEED_KEYS:
+        if key in out:
+            check_range(f"{where}.{key}", out[key], WIND_SPEED_LIMITS)
+    check_range(f"{where}.z_jet", out["z_jet"], Z_JET_LIMITS)
+    check_range(f"{where}.z_aloft", out["z_aloft"], (out["z_jet"] + MIN_NODE_SPACING, Z_NODE_MAX))
+    if given_top:
+        check_range(f"{where}.z_top", out["z_top"], (out["z_aloft"] + MIN_NODE_SPACING, Z_NODE_MAX))
+    return out
+
+
+def validate_wind(wind):
+    """Wind section with both components validated and a realised surface speed of at least MIN_SURFACE_SPEED."""
+    check_keys("wind", wind, WIND_COMPONENTS, WIND_COMPONENTS)
+    out = {name: validate_wind_component(f"wind.{name}", wind[name]) for name in WIND_COMPONENTS}
+    speed0 = np.hypot(*(gaussian_component(np.zeros(1), out[name])[0] for name in WIND_COMPONENTS))
+    if speed0 < MIN_SURFACE_SPEED:
+        raise ValueError(f"wind speed at z = 0 is {speed0:.3f} m/s, below the minimum {MIN_SURFACE_SPEED:g} m/s")
+    return out
+
+
+def validate_thermo(thermo):
+    """Thermo section as floats in the key order of its type; raises on unknown type, keys or ranges."""
+    if not isinstance(thermo, dict) or thermo.get("type") not in THERMO_KEYS:
+        raise ValueError(f"thermo.type must be one of {sorted(THERMO_KEYS)}, got "
+                         f"{thermo.get('type') if isinstance(thermo, dict) else thermo!r}")
+    kind = thermo["type"]
+    check_keys("thermo", thermo, ("type", *THERMO_KEYS[kind], *THERMO_OPTIONAL_KEYS[kind]), ("type", *THERMO_KEYS[kind]))
+    out = {"type": kind}
+    for key in (*THERMO_KEYS[kind], *(key for key in THERMO_OPTIONAL_KEYS[kind] if key in thermo)):
+        out[key] = as_number(f"thermo.{key}", thermo[key])
+        check_range(f"thermo.{key}", out[key], THERMO_RANGES[key])
     return out
 
 
@@ -165,12 +214,15 @@ def validate_optional(where, section, defaults, ranges):
 
 
 def validate_parameters(raw):
-    """Complete, normalised parameter set (name, profile, mountain, grid) of a parsed parameter file."""
-    check_keys("parameter file", raw, TOP_LEVEL_KEYS, ("name", "profile"))
+    """Complete, normalised parameter set (name, definition, wind, thermo, mountain, grid) of a parsed parameter file."""
+    check_keys("parameter file", raw, TOP_LEVEL_KEYS, REQUIRED_KEYS)
     name = raw["name"]
     if not isinstance(name, str) or not NAME_PATTERN.fullmatch(name):
         raise ValueError(f"name must be lower-case letters, digits and underscores, got {name!r}")
-    return {"name": name, "profile": validate_profile(raw["profile"]),
+    if raw["definition"] != DEFINITION:
+        raise ValueError(f"definition must be {DEFINITION!r}, got {raw['definition']!r}")
+    return {"name": name, "definition": DEFINITION, "wind": validate_wind(raw["wind"]),
+            "thermo": validate_thermo(raw["thermo"]),
             "mountain": validate_optional("mountain", raw.get("mountain", {}), DEFAULT_MOUNTAIN, MOUNTAIN_RANGES),
             "grid": validate_optional("grid", raw.get("grid", {}), DEFAULT_GRID, GRID_RANGES)}
 
@@ -181,8 +233,8 @@ def load_parameters(path):
 
 
 def preset_parameters(name):
-    """Validated parameter set of a named preset with the default mountain and grid."""
-    return validate_parameters({"name": name, "profile": {**DEFAULT_PROFILE, **PRESETS[name]}})
+    """Validated parameter set of a named preset."""
+    return validate_parameters({"name": name, "definition": DEFINITION, **PRESETS[name]})
 
 
 def parameters_json(params):
@@ -197,49 +249,68 @@ def flow_axes(forcing_from_deg):
     return along, (-along[1], along[0])
 
 
-def wind(z, profile):
-    """Idealized wind (forcing wind, jet, blend to the turned wind aloft) as along and cross components and u, v."""
-    z_jet = profile["z_jet"]
-    jet = np.where(z <= z_jet, smoothstep(z, z_jet - profile["jet_depth_below"], z_jet),
-                   1.0 - smoothstep(z, z_jet, z_jet + profile["jet_depth_above"]))
-    u_low = profile["u_forcing"] + (profile["u_jet"] - profile["u_forcing"]) * jet
-    s = smoothstep(z, profile["z_shear_bottom"], profile["z_shear_top"])
-    turn = np.radians(profile["turn_deg"])
-    along = u_low * (1.0 - s) + profile["u_aloft"] * np.cos(turn) * s
-    cross = -profile["u_aloft"] * np.sin(turn) * s
-    e_f, e_l = flow_axes(profile["forcing_from_deg"])
-    return {"along": along, "cross": cross,
-            "u": along * e_f[0] + cross * e_l[0], "v": along * e_f[1] + cross * e_l[1]}
+def forcing_direction(u0, v0):
+    """Meteorological direction (degrees) the wind (u0, v0) at the ground blows from."""
+    return float((270.0 - np.degrees(np.arctan2(v0, u0))) % 360.0)
 
 
-def constant_n_temperature(z, t_surface, n2):
-    """Temperature of a dry atmosphere with constant N^2 above the surface temperature t_surface."""
-    t_eq = G ** 2 / (CP * n2)
-    return t_eq + (t_surface - t_eq) * np.exp(n2 * z / G), t_eq
+def wind(z, wind_params):
+    """u, v and their components along and across (to the left of) the wind at z = 0."""
+    u, v = (gaussian_component(z, wind_params[name]) for name in WIND_COMPONENTS)
+    forcing_from = forcing_direction(u[0], v[0])
+    e_f, e_l = flow_axes(forcing_from)
+    return {"u": u, "v": v, "forcing_from_deg": forcing_from, "along": u * e_f[0] + v * e_f[1],
+            "cross": u * e_l[0] + v * e_l[1]}
 
 
-def thermodynamics(z, profile):
-    """Temperature, lapse rate and analytic N^2: constant-N troposphere blended to a linear-T stratosphere."""
-    nt2 = profile["n_troposphere"] ** 2
-    tstar, t_eq = constant_n_temperature(z, profile["t_surface"], nt2)
-    tstar_tropopause, _ = constant_n_temperature(profile["z_tropopause"], profile["t_surface"], nt2)
-    gamma_s = profile["n_stratosphere"] ** 2 * tstar_tropopause / G - G / CP
-    half = 0.5 * profile["tropopause_depth"]
-    weight = smoothstep(z, profile["z_tropopause"] - half, profile["z_tropopause"] + half)
-    lapse = (1.0 - weight) * (nt2 / G) * (tstar - t_eq) + weight * gamma_s
-    t = np.cumsum(np.concatenate(([profile["t_surface"]], 0.5 * (lapse[1:] + lapse[:-1]) * np.diff(z))))
-    if t.min() <= 0.0:
-        raise ValueError(f"temperature falls to {t.min():.1f} K at {z[np.argmin(t)] / 1e3:.1f} km (T* "
-                         f"{tstar_tropopause:.1f} K at the tropopause, stratospheric lapse rate {gamma_s:.3e} K/m)")
-    return {"t": t, "lapse": lapse, "n2": (G / t) * (lapse + G / CP), "gamma_s": gamma_s,
-            "tstar_tropopause": tstar_tropopause}
+def heat_capacity(thermo):
+    """cp of the thermo section: the standard value, or gamma / (gamma - 1) RD when it names an isentropic exponent."""
+    return thermo["gamma"] / (thermo["gamma"] - 1.0) * RD if "gamma" in thermo else CP
 
 
-def build_column(z, profile):
-    """Wind, thermodynamics and the hydrostatic p, th, rho, exner of a profile parameter set."""
-    column = {**wind(z, profile), **thermodynamics(z, profile)}
-    column["p"], column["th"], column["rho"], column["exner"] = hydrostatic(z, column["t"], profile["p_surface"])
-    return column
+def layered_state(z, t_surface, p_surface, s_lower, z_split, cp=CP):
+    """Theta, exner and N^2 of a state with theta ~ exp(s z) up to z_split and isothermal above, closed form."""
+    pi_s = (p_surface / P0) ** (RD / cp)
+    th_s = t_surface / pi_s
+    lower = np.minimum(z, z_split)
+    th = th_s * np.exp(s_lower * lower)
+    pi = pi_s - G / (cp * th_s * s_lower) * (1.0 - np.exp(-s_lower * lower))
+    t_split = th_s * np.exp(s_lower * z_split) * (pi_s - G / (cp * th_s * s_lower) * (1.0 - np.exp(-s_lower * z_split)))
+    s_upper = G / (cp * t_split)
+    above = np.maximum(z - z_split, 0.0)
+    return th * np.exp(s_upper * above), pi * np.exp(-s_upper * above), G * np.where(z <= z_split, s_lower, s_upper)
+
+
+def thermodynamics(z, thermo):
+    """Temperature, p, theta, rho, exner and N^2 of the thermo section (two_layer or bacmeister_schoeberl; the latter
+    with the gas of the optional gamma)."""
+    cp = heat_capacity(thermo)
+    if thermo["type"] == "two_layer":
+        th, exner, n2 = layered_state(z, thermo["t_surface"], thermo["p_surface"],
+                                      thermo["n_troposphere"] ** 2 / G, thermo["z_tropopause"])
+    else:
+        th, exner, n2 = layered_state(z, thermo["t0"], thermo["p_surface"], G / (cp * thermo["t0"]), z[-1], cp)
+    p = P0 * exner ** (1.0 / (RD / cp))
+    t = th * exner
+    return {"t": t, "p": p, "th": th, "rho": p / (RD * t), "exner": exner, "n2": n2}
+
+
+def build_column(z, params):
+    """Wind and thermodynamics of a parameter set on the levels z."""
+    return {**wind(z, params["wind"]), **thermodynamics(z, params["thermo"])}
+
+
+def closed_form_critical_level(wind_params):
+    """Critical level of a zonal reversal (v identically zero, u > 0 at the ground) from the closed form, else None;
+    with a top node only when it lies below z_aloft."""
+    node = wind_params["u"]
+    if any(wind_params["v"].get(key, 0.0) != 0.0 for key in WIND_SPEED_KEYS):
+        return None
+    if not (node["surface"] > 0.0 and node["jet"] > 0.0 > node["aloft"]):
+        return None
+    width = (node["z_aloft"] - node["z_jet"]) / WIDTH_DIVISOR
+    level = float(node["z_jet"] + width * np.sqrt(2.0 * np.log((node["jet"] - node["aloft"]) / -node["aloft"])))
+    return None if "top" in node and level > node["z_aloft"] else level
 
 
 def critical_level(z, along):
@@ -252,14 +323,6 @@ def critical_level(z, along):
     reverses = bool(along.min() < -CRITICAL_TOL)
     height = (z[k - 1] + along[k - 1] / (along[k - 1] - along[k]) * (z[k] - z[k - 1])) if reverses else z[k]
     return {"k": k, "z": float(height), "reverses": reverses}
-
-
-def richardson(z, along, cross, n2):
-    """Gradient Richardson number (infinite without shear) and shear magnitude."""
-    shear2 = np.gradient(along, z) ** 2 + np.gradient(cross, z) ** 2
-    with np.errstate(divide="ignore"):
-        ri = np.where(shear2 < SHEAR2_MIN, np.inf, n2 / shear2)
-    return ri, np.sqrt(shear2)
 
 
 def vertical_wavelength(along, n):
@@ -302,7 +365,7 @@ def diagnostics(z, column, params):
     along, cross = column["along"], column["cross"]
     n = np.sqrt(column["n2"])
     critical = critical_level(z, along)
-    ri, shear = richardson(z, along, cross, column["n2"])
+    ri, shear = gradient_richardson(z, along, cross, column["n2"], SHEAR2_MIN)
     h_sat = saturation_height(along, n, column["rho"])
     tau = travel_time(z, along, n, None if critical is None else critical["k"], mountain["halfwidth"])
     heights = [mountain["height_ref"] * factor for factor in mountain["factors"]]
@@ -314,7 +377,7 @@ def diagnostics(z, column, params):
             "lambda_z": vertical_wavelength(along, n), "h_sat": h_sat, "tau": tau,
             "heights": heights, "k_overturning": [first_overturning(h_sat, h) for h in heights],
             "dt": 0.5 * grid["dx"] / np.max(np.hypot(along, cross)),
-            "tilt": pmap_tilt(mountain["crest_angle_deg"], params["profile"]["forcing_from_deg"])}
+            "tilt": pmap_tilt(mountain["crest_angle_deg"], column["forcing_from_deg"])}
 
 
 def level_index(z, height_m):
@@ -350,32 +413,41 @@ def warning_lines(ri_min, t_min, t_max):
 
 def report_lines(z, column, diag, params, out_nc):
     """Printed diagnostics of one parameter set."""
-    profile, mountain, grid = params["profile"], params["mountain"], params["grid"]
+    mountain, grid, thermo = params["mountain"], params["grid"], params["thermo"]
     speed, direction = speed_and_direction(column["u"], column["v"])
     direction = np.round(direction, 6) % 360.0
     k_jet, k_top = int(np.argmax(speed)), len(z) - 1
     critical = diag["critical"]
     crit_text = ("none (the wind along the forcing never falls to 1e-3 m/s)" if critical is None else
                  f"{critical['z'] / 1e3:.3f} km ({'wind reverses' if critical['reverses'] else 'no reversal'})")
+    closed = closed_form_critical_level(params["wind"])
+    closed_text = "n/a (v not identically zero or no reversal of u)" if closed is None else f"{closed / 1e3:.3f} km"
     lam_text = ", ".join(f"{h:g}: {diag['lambda_z'][level_index(z, h * 1e3)] / 1e3:.2f}" for h in LAMBDA_Z_HEIGHTS_KM)
     t_sponge = column["t"][:min(int(np.rint(grid["z_sponge"] / DZ)), k_top) + 1]
     k_tmin, k_tmax = int(np.argmin(t_sponge)), int(np.argmax(t_sponge))
+    widths = "; ".join(f"{name}: below {node['z_jet'] / WIDTH_DIVISOR:g} m, above "
+                       f"{(node['z_aloft'] - node['z_jet']) / WIDTH_DIVISOR:g} m"
+                       + (f", top node (z_top - z_aloft) / 3 = {(node['z_top'] - node['z_aloft']) / WIDTH_DIVISOR:g} m"
+                          if "top" in node else "")
+                       for name, node in params["wind"].items())
+    n_values = np.unique(np.round(diag["n"], 12))
     return [
         f"ideal_{params['name']}: {out_nc}",
         "parameters: " + json.dumps(params),
-        f"forcing (z = 0): U0 {diag['u0']:.2f} m/s from {profile['forcing_from_deg']:.1f} deg, "
+        f"forcing (z = 0): U0 {diag['u0']:.2f} m/s from {column['forcing_from_deg']:.1f} deg, "
         f"N0 {diag['n0']:.5e} s^-1, rho0 {diag['rho0']:.4f} kg m^-3",
         f"  N0 a / U0 = {diag['nondim_width']:.3f} (halfwidth a {mountain['halfwidth']:g} m); ridge length "
         f"{mountain['ridge_length']:g} m; PMAP tilt for a crest at {mountain['crest_angle_deg']:g} deg to the "
         f"forcing: {diag['tilt']:g} deg",
+        f"Gaussian widths (z_jet / 3 and (z_aloft - z_jet) / 3) per component, {widths}",
         f"jet: max |U| {speed[k_jet]:.2f} m/s from {direction[k_jet]:.1f} deg at {z[k_jet] / 1e3:.2f} km",
-        f"top (z = {z[k_top] / 1e3:g} km): |U| {speed[k_top]:.2f} m/s from {direction[k_top]:.1f} deg "
-        f"(forcing + turn = {(profile['forcing_from_deg'] + profile['turn_deg']) % 360.0:.1f} deg)",
-        f"tropopause: T* {column['tstar_tropopause']:.4f} K at {profile['z_tropopause'] / 1e3:g} km, "
-        f"stratospheric lapse rate gamma_s {column['gamma_s']:.6e} K m^-1",
-        f"critical level of the main wave: {crit_text}",
+        f"top (z = {z[k_top] / 1e3:g} km): |U| {speed[k_top]:.2f} m/s from {direction[k_top]:.1f} deg",
+        f"thermo {thermo['type']}: T at 10 km {column['t'][level_index(z, 1e4)]:.4f} K, p at 10 km "
+        f"{column['p'][level_index(z, 1e4)] / 100:.4f} hPa, N^2 piecewise constant with N = "
+        + ", ".join(f"{n:.6f}" for n in n_values) + " s^-1",
+        f"critical level of the main wave: numeric {crit_text}; closed form {closed_text}",
         f"min Ri {diag['ri'][diag['k_min_ri']]:.6f} at {z[diag['k_min_ri']] / 1e3:.2f} km; "
-        f"max shear {diag['shear'][diag['k_max_shear']]:.8f} s^-1 at {z[diag['k_max_shear']] / 1e3:.2f} km",
+        f"max shear {diag['shear'][diag['k_max_shear']] * 1e3:.4f} m/s per km at {z[diag['k_max_shear']] / 1e3:.2f} km",
         f"lambda_z = 2 pi U_par / N (height / km: lambda_z / km): {lam_text}",
         f"time-step estimate 0.5 dx / max |U| = {diag['dt']:.3f} s (dx {grid['dx']:g} m)",
         f"T up to z_sponge {grid['z_sponge'] / 1e3:g} km: min {t_sponge[k_tmin]:.3f} K at "
@@ -486,6 +558,9 @@ def make_figure(z, column, diag, params, out_png):
                     ax.axvline(mark, color="k", lw=0.5, ls="--")
             ax.set_ylim(*ylim)
             ax.set_xlabel(xlabel)
+            if row == 0:
+                ax.xaxis.set_label_position("top")
+                ax.xaxis.tick_top()
             if col == 0:
                 ax.set_ylabel("z / km")
             plt_helper.add_panel_label(ax, "abcdefghijkl"[row * len(specs) + col])
@@ -506,7 +581,7 @@ def output_paths(name, out_dir, fig_dir):
 def build(params, out_dir, fig_dir, figure=True):
     """Write profile file and parameter file of one parameter set, print and save its diagnostics, draw its figure."""
     z = np.arange(NZ) * DZ
-    column = build_column(z, params["profile"])
+    column = build_column(z, params)
     paths = output_paths(params["name"], out_dir, fig_dir)
     text = parameters_json(params)
     write_profile(z, column["u"], column["v"], column["th"], column["rho"], column["exner"], paths["nc"],
