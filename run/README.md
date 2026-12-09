@@ -10,7 +10,12 @@ documents its own usage in its header. Logs go to `mapy/plot_logs/`.
 | `rtrack_pmap.sh` | `src/cube_track.py` | vortex-feature tracking animation |
 | `rprof_pmap.sh` | `src/cube_track_profile.py` | vertical-profile vortex tracking |
 | `rdyn_pmap.sh` | `src/dyn_overview.py` | 9-panel dynamics-overview animation |
+| `rclouds_pmap.sh` | `src/cloud_overview.py` | 6-panel cloud / precipitation / surface-flux map animation from `cube_0.nc` (`rclouds_pmap.sh SIM [notest]`) |
 | `rinput_pmap.sh` | `src/anim_input_levels.py` | six-panel BC input vs model z-slice animation |
+| `rzmaps_pmap.sh` | `src/zmaps_overview.py` | 8-panel w / T′ map animation at four levels (`rzmaps_pmap.sh SIM [notest] [--levels=KM,KM,KM,KM] [--region=KEY]`) |
+| `rairglow_pmap.sh` | `src/virtual_airglow_alima.py` | model twin of the HALO measurements along the flown track: virtual OH cameras, virtual ALIMA curtain and winds (`--figure=virtual_airglow_alima_overview\|airglow_slice_comparison\|virtual_airglow_cameras`) |
+| `rairglow_cameras.sh` | `src/airglow_cameras.py` | measured OH-airglow cameras on HALO: per-flight reduction (20 s co-adds) and animation |
+| `rairglow_flights.sh` | `src/airglow_flights_map.py` | measured OH-airglow camera mosaics of all WAVEGUIDE flights on one map, take-offs synchronised (`rairglow_flights.sh [notest] [--time=H:MM] [--flights=WG02,...]`) |
 | `rbuild_background3d.sh` | `src/envs-and-dems/build_background_3d.py` | ERA5+JAWARA → PMAP nest input files |
 | `rera5_process.sh` | `src/envs-and-dems/download_era5_ml.py process` | ERA5 model-level → height interpolation |
 | `rnest_pmap.sh` | `pmaputils.preprocessing.nesting` (external pmap-utils package) | big-brother cube → little-brother BC input files |
