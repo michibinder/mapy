@@ -22,8 +22,8 @@ would extrapolate at the edges -- 2040/1528 leave a 200 m margin on every side a
 stay divisible by 8 for the MPI decomposition.
 
 Also writes the roughness-length file with the established recipe (land orog > 1 m ->
-0.5 m effective roughness for rugged Andean terrain, sea 2e-4 m), the 400 m twin of
-darwin_0800m_z0_1020x764_z05.nc.
+0.1 m, the PMAP default, sea 2e-4 m), the 400 m twin of
+darwin_0800m_z0_1020x764_z01.nc.
 
     module load Stages/2026 GCC/14.3.0 Python/3.13.5 netCDF
     .../venvs/post-venv/bin/python build_topo_darwin400.py
@@ -35,7 +35,7 @@ import numpy as np
 import scipy.ndimage
 import xarray as xr
 
-from build_topo_nest import block_max_from_mosaic
+from build_topo_nest import Z0_LAND, Z0_OROG_THRESHOLD_M, Z0_SEA, block_max_from_mosaic
 
 CORAL_PROJ_XY_M = (214000.0, -315000.0)
 CENTER_SAM_XY_M = (-114000.0, -32000.0)
@@ -46,10 +46,6 @@ if _os.path.isdir("/e/project1/gwturb"):  # JUPITER (JSC)
 else:  # Levante (DKRZ)
     _DATA = "/work/bd0620/b309199/mapy/data"
     _MOSAIC = f"{_DATA}/dems/cop90m_ssa.tif"
-
-Z0_LAND = 0.5      # as darwin_0800m_z0_1020x764_z05.nc / sam_z0_1100x900_z05.nc
-Z0_SEA = 2.0e-4
-Z0_OROG_THRESHOLD_M = 1.0
 
 CONFIG = {
     "mosaic": _MOSAIC,
@@ -65,7 +61,7 @@ CONFIG = {
     "smooth_cutoff_dx": 2.0,
     "chunk_rows": 1000,
     "out": f"{_DATA}/pmap-topos/darwin_0400m_2040x1528_fullorog.nc",
-    "out_z0": f"{_DATA}/pmap-topos/darwin_0400m_z0_2040x1528_z05.nc",
+    "out_z0": f"{_DATA}/pmap-topos/darwin_0400m_z0_2040x1528_z01.nc",
 }
 
 
@@ -109,8 +105,7 @@ def main():
         coords={"x": x_sam, "y": y_sam},
         attrs={**common,
                "note": (f"roughness length: land (orog>{Z0_OROG_THRESHOLD_M:g}m) {Z0_LAND} m "
-                        f"(effective roughness for rugged Andean terrain / unresolved "
-                        f"orographic drag), sea {Z0_SEA}")},
+                        f"(the PMAP default), sea {Z0_SEA}")},
     ).to_netcdf(cfg["out_z0"])
     land = 100.0 * (z0 > Z0_SEA).mean()
     print(f"[out ] {cfg['out_z0']}  z0 land {Z0_LAND} m / sea {Z0_SEA} m ({land:.1f}% land)")

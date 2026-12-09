@@ -15,9 +15,10 @@ def sea_mean_columns(path):
     """Mean temperature per model level and mean log surface pressure over the sea columns of an input file."""
     with netCDF4.Dataset(path) as ds:
         sea = np.asarray(ds["zcr"][:, :, 0]) < SEA_OROG_M
-        heights = np.asarray(ds["zcr"][0, 0, :], dtype=np.float64)
-        if heights[0] >= SEA_OROG_M:
-            raise RuntimeError("the corner column is not a sea column; its heights cannot serve as flat levels")
+        if not sea.any():
+            raise RuntimeError("the file has no sea column; no column's heights can serve as flat levels")
+        first = np.argwhere(sea)[0]
+        heights = np.asarray(ds["zcr"][first[0], first[1], :], dtype=np.float64)
         nx = ds.dimensions["x"].size
         total, log_surface, count = np.zeros(heights.size), 0.0, 0
         for start in range(0, nx, CHUNK_X):

@@ -10,6 +10,7 @@ if [ -d /e/project1/gwturb ]; then                      # JUPITER
     VENV=/e/project1/gwturb/binder5/venvs/post-venv
     SCRATCH_BASE=/e/scratch/gwturb/binder5
     SB_PARTITION=booster
+    DEFAULT_CPUS=16
     SB_ACCOUNT=gwturb
     SB_MODULES="module --force purge; module load Stages/2026 GCC/14.3.0 Python/3.13.5"
 else                                                    # Levante
@@ -18,6 +19,7 @@ else                                                    # Levante
     VENV=/home/b/$USER/venvs/post-venv
     SCRATCH_BASE=/scratch/b/$USER
     SB_PARTITION=compute
+    DEFAULT_CPUS=128
     SB_ACCOUNT=bd0620
     SB_MODULES=":"   # Levante post-venv (conda) is self-contained
 fi
@@ -39,10 +41,17 @@ mkdir -p "$LOGDIR"
 #                           generations -- two of these saturate the same Lustre bandwidth
 #                           and each already writes 23 GB per file.
 #   BG3D_JOBSUFFIX          appended to the job name, to tell concurrent variants apart
+BG3D_CPUS=${BG3D_CPUS:-$DEFAULT_CPUS}
+BG3D_MEM=${BG3D_MEM:-240G}
+BG3D_FILE_WORKERS=${BG3D_FILE_WORKERS:-1}
+THREADS_PER_WORKER=$((BG3D_CPUS / BG3D_FILE_WORKERS))
+BG3D_THREADS=${BG3D_THREADS:-$((THREADS_PER_WORKER > 42 ? 42 : THREADS_PER_WORKER))}
 ENV_EXPORTS=""
 for v in BG3D_ERA5_FILE BG3D_JAWARA_FILE BG3D_GRID_FILE BG3D_T0_UTC BG3D_N_FILES \
          BG3D_OUTDIR BG3D_BLEND_M BG3D_BLEND_M_WIND BG3D_PRESSURE_ANCHOR_M \
-         BG3D_STRATOPAUSE_DT_K BG3D_STRATOPAUSE_Z0_M BG3D_STRATOPAUSE_SIGMA_M; do
+         BG3D_DT_BC_S BG3D_ANGLE0 BG3D_WORK_ZTOP BG3D_WRITE_RVAPOUR \
+         BG3D_STRATOPAUSE_DT_K BG3D_STRATOPAUSE_Z0_M BG3D_STRATOPAUSE_SIGMA_M \
+         BG3D_THREADS BG3D_FILE_WORKERS; do
     if [ -n "${!v:-}" ]; then
         ENV_EXPORTS="${ENV_EXPORTS}export $v='${!v}'"$'\n'
         echo "  $v=${!v}"
@@ -61,8 +70,8 @@ $SB_DEPENDENCY
 #SBATCH --partition=$SB_PARTITION
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=16
-#SBATCH --mem=240G
+#SBATCH --cpus-per-task=$BG3D_CPUS
+#SBATCH --mem=$BG3D_MEM
 #SBATCH --time=04:00:00
 #SBATCH --account=$SB_ACCOUNT
 #SBATCH --output=$LOGDIR/bg3d_${RANGE:-all}_%j.out

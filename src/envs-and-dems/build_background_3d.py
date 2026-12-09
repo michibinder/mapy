@@ -46,8 +46,10 @@ series runs sequentially:
 optional N_ONLY = build only input_<N_ONLY>.nc (quick test: N_ONLY=0).
 """
 import functools
+import multiprocessing
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -173,6 +175,7 @@ GRID_FILE = os.environ.get("BG3D_GRID_FILE", GRID_FILE)
 T0_UTC = os.environ.get("BG3D_T0_UTC", T0_UTC)
 N_FILES = int(os.environ.get("BG3D_N_FILES", N_FILES))
 OUTDIR = os.environ.get("BG3D_OUTDIR", OUTDIR)
+DT_BC_S = float(os.environ.get("BG3D_DT_BC_S", DT_BC_S))
 BLEND_M = _env_pair("BG3D_BLEND_M", BLEND_M)
 BLEND_M_WIND = _env_pair("BG3D_BLEND_M_WIND", BLEND_M_WIND)
 PRESSURE_ANCHOR_M = float(os.environ.get("BG3D_PRESSURE_ANCHOR_M", PRESSURE_ANCHOR_M))
@@ -209,7 +212,7 @@ BALANCE_MODE = "adjust_theta"
 # residual shrinks to the meridian-convergence/curvature part.
 CORIOLIS_MODE = "betaplane"
 OMEGA2 = 1.4584e-4
-ANGLE0 = 61.8
+ANGLE0 = float(os.environ.get("BG3D_ANGLE0", 61.8))
 RADIUS_SPHERE = 6368.0e3
 F0 = OMEGA2 * np.sin(np.deg2rad(ANGLE0))
 BETA0 = OMEGA2 * np.cos(np.deg2rad(ANGLE0)) / RADIUS_SPHERE
@@ -223,7 +226,7 @@ WRITE_AMBIENT_WINDS = True
 # unchanged, dry-balanced theta/density/exner -- so a moist run's dynamical state equals the
 # dry beta run's exactly, plus vapour. The mass field is NOT re-derived for virtual-temperature
 # effects (q <~ 2% -> <2% density bias, which the model relaxes away in the first steps).
-WRITE_RVAPOUR = False
+WRITE_RVAPOUR = os.environ.get("BG3D_WRITE_RVAPOUR", "0") == "1"
 
 # Static-stability floor applied to the balanced theta (adjust_theta mode): N2 >= N2_MIN
 # everywhere, enforced by an upward sweep. 0 disables. Tropospheric N2 ~ 1e-4, mesospheric
@@ -253,10 +256,70 @@ TW_TOP_TAPER_M = (70000.0, 85000.0)
 
 # Working grid must span the run's zcr; source_to_work clamps above the source top.
 WORK_DZ = 100.0
-WORK_ZTOP = 90000.0
+WORK_ZTOP = float(os.environ.get("BG3D_WORK_ZTOP", 90000.0))
+print(f"[cfg] ANGLE0 {ANGLE0} | DT_BC_S {DT_BC_S:.0f} s | WORK_ZTOP {WORK_ZTOP / 1e3:.0f} km", flush=True)
 
 G, RD, CP, P0 = 9.80616, 287.05, 1004.0, 1.0e5
 KAPPA = RD / CP
+LEVEL_BLOCK = 16
+SLAB_COLUMNS = 2
+
+THREADS = int(os.environ.get("BG3D_THREADS", 1))
+FILE_WORKERS = int(os.environ.get("BG3D_FILE_WORKERS", 1))
+print(f"[cfg] THREADS {THREADS} | FILE_WORKERS {FILE_WORKERS}", flush=True)
+
+
+class LinePrefix:
+    def __init__(self, stream, tag):
+        self.stream, self.tag, self.at_start = stream, tag, True
+
+    def write(self, text):
+        """Write text, tagging each line start."""
+        for line in text.splitlines(keepends=True):
+            self.stream.write(self.tag + line if self.at_start else line)
+            self.at_start = line.endswith("\n")
+
+    def flush(self):
+        """Flush the wrapped stream."""
+        self.stream.flush()
+
+
+def parallel_map(func, items):
+    """Apply func to every item on THREADS threads and return the results in order."""
+    if THREADS <= 1:
+        return [func(item) for item in items]
+    with ThreadPoolExecutor(THREADS) as pool:
+        return list(pool.map(func, items))
+
+
+def level_blocks(n):
+    """Split range(n) into blocks of LEVEL_BLOCK levels, so threads never share a cache line of a z-fastest array."""
+    return [slice(a, min(a + LEVEL_BLOCK, n)) for a in range(0, n, LEVEL_BLOCK)]
+
+
+def chunks(n, size=None):
+    """Split range(n) into THREADS contiguous slices, or into slices of at most size when given."""
+    if size is None:
+        edges = np.linspace(0, n, min(THREADS, n) + 1).astype(int)
+    else:
+        edges = np.append(np.arange(0, n, size), n)
+    return [slice(a, b) for a, b in zip(edges[:-1], edges[1:])]
+
+
+def slab_results(func, a):
+    """func applied to every slab along axis 0 of a, results in slab order."""
+    return parallel_map(lambda sl: func(a[sl]), chunks(a.shape[0], SLAB_COLUMNS))
+
+
+def elementwise(func, dtype, *arrays):
+    """func(*arrays) evaluated on slabs along axis 0 of equally shaped arrays, assembled in a new array."""
+    out = np.empty(arrays[0].shape, dtype=dtype)
+
+    def apply(sl):
+        out[sl] = func(*(a[sl] for a in arrays))
+
+    parallel_map(apply, chunks(out.shape[0], SLAB_COLUMNS))
+    return out
 
 
 # ======================================================================================
@@ -304,8 +367,15 @@ class GridTemplate:
         ex, ey, nx, ny = self.e_hat[0], self.e_hat[1], self.n_hat[0], self.n_hat[1]
         if u_east.ndim == 3:
             ex, ey, nx, ny = (a[..., np.newaxis] for a in (ex, ey, nx, ny))
-        ux = u_east * ex + v_north * nx
-        uy = u_east * ey + v_north * ny
+        dtype = np.result_type(u_east, ex)
+        ux = np.empty(u_east.shape, dtype=dtype)
+        uy = np.empty(u_east.shape, dtype=dtype)
+
+        def rotate(sl):
+            ux[sl] = u_east[sl] * ex[sl] + v_north[sl] * nx[sl]
+            uy[sl] = u_east[sl] * ey[sl] + v_north[sl] * ny[sl]
+
+        parallel_map(rotate, chunks(u_east.shape[0], SLAB_COLUMNS))
         return ux, uy
 
 
@@ -334,17 +404,26 @@ class HorizontalInterp:
         j = np.clip(np.searchsorted(lon_s, lo) - 1, 0, len(lon_s) - 2)
         wi = (la - lat_src[i]) / (lat_src[i + 1] - lat_src[i])
         wj = (lo - lon_s[j]) / (lon_s[j + 1] - lon_s[j])
-        self.i, self.j = i, j
+        self.k00 = i * len(lon_s) + j
+        self.k10 = self.k00 + len(lon_s)
         self.w00 = (1 - wi) * (1 - wj)
         self.w01 = (1 - wi) * wj
         self.w10 = wi * (1 - wj)
         self.w11 = wi * wj
 
+    def flatten(self, field_latlon):
+        """field (lat, lon) -> contiguous 1D array in the order the bilinear indices address."""
+        return np.ascontiguousarray(field_latlon[::-1, :] if self.flip else field_latlon).reshape(-1)
+
+    def interpolate_flat(self, f, sl=slice(None)):
+        """Flattened field -> field on the target points of the x slab sl."""
+        k00, k10 = self.k00[sl], self.k10[sl]
+        return (self.w00[sl] * f[k00] + self.w01[sl] * f[k00 + 1]
+                + self.w10[sl] * f[k10] + self.w11[sl] * f[k10 + 1])
+
     def __call__(self, field_latlon):
         """field (lat, lon) -> field on target points (target shape)."""
-        f = field_latlon[::-1, :] if self.flip else field_latlon
-        return (self.w00 * f[self.i, self.j] + self.w01 * f[self.i, self.j + 1]
-                + self.w10 * f[self.i + 1, self.j] + self.w11 * f[self.i + 1, self.j + 1])
+        return self.interpolate_flat(self.flatten(field_latlon))
 
 
 # ======================================================================================
@@ -401,13 +480,18 @@ def hydrostatic_columns(t3d, p_anchor2d, dz):
     """Column-wise hydrostatic integration up and down from the anchor level -> p(x,y,z)."""
     ka = anchor_index(dz)
     p = np.empty_like(t3d)
-    p[:, :, ka] = p_anchor2d
-    for k in range(ka + 1, t3d.shape[2]):
-        integrand = 0.5 * (1.0 / t3d[:, :, k - 1] + 1.0 / t3d[:, :, k])
-        p[:, :, k] = p[:, :, k - 1] * np.exp(-G / RD * dz * integrand)
-    for k in range(ka - 1, -1, -1):
-        integrand = 0.5 * (1.0 / t3d[:, :, k + 1] + 1.0 / t3d[:, :, k])
-        p[:, :, k] = p[:, :, k + 1] * np.exp(G / RD * dz * integrand)
+
+    def integrate(sl):
+        t, ps = t3d[sl], p[sl]
+        ps[:, :, ka] = p_anchor2d[sl]
+        for k in range(ka + 1, t.shape[2]):
+            integrand = 0.5 * (1.0 / t[:, :, k - 1] + 1.0 / t[:, :, k])
+            ps[:, :, k] = ps[:, :, k - 1] * np.exp(-G / RD * dz * integrand)
+        for k in range(ka - 1, -1, -1):
+            integrand = 0.5 * (1.0 / t[:, :, k + 1] + 1.0 / t[:, :, k])
+            ps[:, :, k] = ps[:, :, k + 1] * np.exp(G / RD * dz * integrand)
+
+    parallel_map(integrate, chunks(t3d.shape[0]))
     return p
 
 
@@ -454,10 +538,10 @@ def balance_adjust_theta(u, v, t_blend, p_anchor, df2d, grid_dx, dz):
     """
     nz = u.shape[2]
     p_data = hydrostatic_columns(t_blend.astype(np.float64), p_anchor, dz)
-    pi_data = ((p_data / P0) ** KAPPA).astype(np.float32)
+    pi_data = elementwise(lambda p: ((p / P0) ** KAPPA).astype(np.float32), np.float32, p_data)
     psurf_mean = float(p_data[:, :, 0].mean())
     del p_data
-    theta = (t_blend / pi_data)
+    theta = elementwise(lambda t, pi: t / pi, np.result_type(t_blend, pi_data), t_blend, pi_data)
     t_ref = t_blend.mean(axis=(0, 1)).astype(np.float64)
     _, th_ref, _ = hydrostatic_ref(t_ref, psurf_mean, dz)
 
@@ -467,26 +551,39 @@ def balance_adjust_theta(u, v, t_blend, p_anchor, df2d, grid_dx, dz):
     )
     df = np.squeeze(np.asarray(df2d)).astype(np.float32)
 
-    us = scipy.ndimage.gaussian_filter1d(u, sigma=TW_SHEAR_SMOOTH_M / dz, axis=2, mode="nearest")
-    dudz = np.gradient(us, dz, axis=2)
-    del us
-    vs = scipy.ndimage.gaussian_filter1d(v, sigma=TW_SHEAR_SMOOTH_M / dz, axis=2, mode="nearest")
-    dvdz = np.gradient(vs, dz, axis=2)
-    del vs
+    def shear(wind):
+        out = np.empty_like(wind)
 
-    for k in range(nz):
-        coef = np.float32(taper[k] * th_ref[k] / G) * df
-        rhs = div_faces(coef * dvdz[:, :, k], -coef * dudz[:, :, k], grid_dx, grid_dx)
-        theta[:, :, k] += poisson_neumann(rhs, grid_dx, grid_dx)
+        def gradient_slab(sl):
+            smooth = scipy.ndimage.gaussian_filter1d(wind[sl], sigma=TW_SHEAR_SMOOTH_M / dz, axis=2, mode="nearest")
+            out[sl] = np.gradient(smooth, dz, axis=2)
+
+        parallel_map(gradient_slab, chunks(wind.shape[0], SLAB_COLUMNS))
+        return out
+
+    dudz = shear(u)
+    dvdz = shear(v)
+
+    def correct_levels(levels):
+        for k in range(levels.start, levels.stop):
+            coef = np.float32(taper[k] * th_ref[k] / G) * df
+            rhs = div_faces(coef * dvdz[:, :, k], -coef * dudz[:, :, k], grid_dx, grid_dx)
+            theta[:, :, k] += poisson_neumann(rhs, grid_dx, grid_dx)
+
+    parallel_map(correct_levels, level_blocks(nz))
     del dudz, dvdz
 
     if N2_MIN > 0.0:
-        n_touched = 0
-        for k in range(1, nz):
-            floor = theta[:, :, k - 1] * (1.0 + np.float32(N2_MIN * dz / G))
-            low = theta[:, :, k] < floor
-            n_touched += int(low.sum())
-            np.maximum(theta[:, :, k], floor, out=theta[:, :, k])
+        def sweep_floor(sl):
+            th, touched = theta[sl], 0
+            for k in range(1, nz):
+                floor = th[:, :, k - 1] * (1.0 + np.float32(N2_MIN * dz / G))
+                low = th[:, :, k] < floor
+                touched += int(low.sum())
+                np.maximum(th[:, :, k], floor, out=th[:, :, k])
+            return touched
+
+        n_touched = sum(parallel_map(sweep_floor, chunks(theta.shape[0])))
         print(f"      stability floor touched {n_touched / theta.size * 100:.2f}% of cells",
               flush=True)
 
@@ -497,19 +594,24 @@ def balance_adjust_theta(u, v, t_blend, p_anchor, df2d, grid_dx, dz):
     del pi_data
 
     pi = np.empty_like(u)
-    pi[:, :, ka] = pia
-    for k in range(ka + 1, nz):
-        integ = 0.5 * (1.0 / theta[:, :, k - 1] + 1.0 / theta[:, :, k])
-        pi[:, :, k] = pi[:, :, k - 1] - np.float32(G / CP * dz) * integ
-    for k in range(ka - 1, -1, -1):
-        integ = 0.5 * (1.0 / theta[:, :, k + 1] + 1.0 / theta[:, :, k])
-        pi[:, :, k] = pi[:, :, k + 1] + np.float32(G / CP * dz) * integ
+
+    def integrate_exner(sl):
+        th, ps = theta[sl], pi[sl]
+        ps[:, :, ka] = pia[sl]
+        for k in range(ka + 1, nz):
+            integ = 0.5 * (1.0 / th[:, :, k - 1] + 1.0 / th[:, :, k])
+            ps[:, :, k] = ps[:, :, k - 1] - np.float32(G / CP * dz) * integ
+        for k in range(ka - 1, -1, -1):
+            integ = 0.5 * (1.0 / th[:, :, k + 1] + 1.0 / th[:, :, k])
+            ps[:, :, k] = ps[:, :, k + 1] + np.float32(G / CP * dz) * integ
+
+    parallel_map(integrate_exner, chunks(theta.shape[0]))
 
     if float(pi.min()) <= 0.0:
         raise RuntimeError(f"exner went non-positive (min {pi.min():.4g}) -- balance invalid")
     print(f"      exner(top) min {pi[:, :, -1].min():.4f} (ref-like ~0.02)", flush=True)
-    p = P0 * pi ** (1.0 / KAPPA)
-    rho = p / (RD * (theta * pi))
+    p = elementwise(lambda x: P0 * x ** (1.0 / KAPPA), pi.dtype, pi)
+    rho = elementwise(lambda p_, th, x: p_ / (RD * (th * x)), pi.dtype, p, theta, pi)
     return theta, pi, rho
 
 
@@ -540,24 +642,36 @@ def balance_none(t_blend, p_anchor, dz):
 # ======================================================================================
 def to_zcr(field_work, zcr, dz):
     """Linear interpolation from the uniform working grid onto zcr (vectorized)."""
-    k = zcr / dz
-    k0 = np.clip(np.floor(k).astype(np.int32), 0, field_work.shape[2] - 2)
-    w = np.clip(k - k0, 0.0, 1.0).astype(field_work.dtype)
-    lo = np.take_along_axis(field_work, k0, axis=2)
-    hi = np.take_along_axis(field_work, k0 + 1, axis=2)
-    return (lo * (1.0 - w) + hi * w).astype(np.float32)
+    out = np.empty(zcr.shape, dtype=np.float32)
+
+    def interpolate(sl):
+        k = zcr[sl] / dz
+        k0 = np.clip(np.floor(k).astype(np.int32), 0, field_work.shape[2] - 2)
+        w = np.clip(k - k0, 0.0, 1.0).astype(field_work.dtype)
+        lo = np.take_along_axis(field_work[sl], k0, axis=2)
+        hi = np.take_along_axis(field_work[sl], k0 + 1, axis=2)
+        out[sl] = (lo * (1.0 - w) + hi * w).astype(np.float32)
+
+    parallel_map(interpolate, chunks(zcr.shape[0], SLAB_COLUMNS))
+    return out
 
 
 # ======================================================================================
 # main
 # ======================================================================================
+def open_sources():
+    """Open ERA5 and the optional JAWARA (None without JAWARA_FILE)."""
+    era = xr.open_dataset(ERA5_FILE)
+    jaw = xr.open_dataset(JAWARA_FILE) if JAWARA_FILE else None
+    return era, jaw
+
+
 def load_sources(grid):
     """Open ERA5 and the optional JAWARA (None without JAWARA_FILE), build interpolators + working grid."""
-    era = xr.open_dataset(ERA5_FILE)
+    era, jaw = open_sources()
     hi_e = HorizontalInterp(era.latitude.values, era.longitude.values, grid.lat, grid.lon)
-    jaw = hi_j = None
-    if JAWARA_FILE:
-        jaw = xr.open_dataset(JAWARA_FILE)
+    hi_j = None
+    if jaw is not None:
         hi_j = HorizontalInterp(jaw.latitude.values, jaw.longitude.values, grid.lat, grid.lon)
     z_work = np.arange(0.0, WORK_ZTOP + WORK_DZ / 2, WORK_DZ)
     return era, jaw, hi_e, hi_j, z_work
@@ -569,10 +683,19 @@ def source_to_work(ds, hi, varname, tstamp, z_work, grid_shape):
     z_src = ds["level"].values.astype(np.float64)
     out = np.empty(grid_shape + (len(z_work),), dtype=np.float32)
     kk = np.clip(np.searchsorted(z_src, z_work) - 1, 0, len(z_src) - 2)
-    for m, zt in enumerate(z_work):
+
+    def vertical(m):
         k = kk[m]
-        wz = np.clip((zt - z_src[k]) / (z_src[k + 1] - z_src[k]), 0.0, 1.0)
-        out[:, :, m] = hi(arr[k] * (1 - wz) + arr[k + 1] * wz)
+        wz = np.clip((z_work[m] - z_src[k]) / (z_src[k + 1] - z_src[k]), 0.0, 1.0)
+        return hi.flatten(arr[k] * (1 - wz) + arr[k + 1] * wz)
+
+    planes = parallel_map(vertical, range(len(z_work)))
+
+    def horizontal(sl):
+        for m, plane in enumerate(planes):
+            out[sl, :, m] = hi.interpolate_flat(plane, sl)
+
+    parallel_map(horizontal, chunks(grid_shape[0]))
     return out
 
 
@@ -587,8 +710,13 @@ def stacked_field(name, w, era, jaw, hi_e, hi_j, tstamp, z_work, grid_shape):
     """ERA5 field on the working grid, blended into JAWARA with weight w when JAWARA is loaded."""
     field = source_to_work(era, hi_e, name, tstamp, z_work, grid_shape)
     if jaw is not None:
-        field *= 1 - w
-        field += w * source_to_work(jaw, hi_j, name, tstamp, z_work, grid_shape)
+        other = source_to_work(jaw, hi_j, name, tstamp, z_work, grid_shape)
+
+        def blend(sl):
+            field[sl] *= 1 - w
+            field[sl] += w * other[sl]
+
+        parallel_map(blend, chunks(field.shape[0], SLAB_COLUMNS))
     return field
 
 
@@ -658,7 +786,7 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     n_unstable = int((np.diff(theta[:, ::37, :], axis=2) < 0).sum())
     print(f"      theta sfc..top {theta[..., 0].mean():.1f}..{theta[..., -1].mean():.0f} K, "
           f"unstable cells (subsampled) {n_unstable}, "
-          f"|u|max {np.abs(u).max():.0f} m/s", flush=True)
+          f"|u|max {max(slab_results(lambda s: np.abs(s).max(), u)):.0f} m/s", flush=True)
 
     data = {}
     data["uvelx"] = to_zcr(u, grid.zcr, dz)
@@ -674,14 +802,15 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     del pi
     if WRITE_RVAPOUR:
         q_e = source_to_work(era, hi_e, "q", tstamp, z_work, shape)   # ERA5 specific humidity [kg/kg]
-        r_e = q_e / np.maximum(1.0 - q_e, np.float32(1e-6))           # -> vapour mixing ratio
-        r_work = np.clip((1.0 - w_t) * r_e, 0.0, None).astype(np.float32)  # taper to 0 in JAWARA band
+        r_e = elementwise(lambda q: q / np.maximum(1.0 - q, np.float32(1e-6)), q_e.dtype, q_e)  # -> vapour mixing ratio
+        r_work = elementwise(lambda r: np.clip((1.0 - w_t) * r, 0.0, None).astype(np.float32),
+                             np.float32, r_e)  # taper to 0 in JAWARA band
         del q_e, r_e
         data["rvapour"] = to_zcr(r_work, grid.zcr, dz)
         del r_work
         print(f"      rvapour max {data['rvapour'].max() * 1e3:.2f} g/kg", flush=True)
     for name, arr in data.items():
-        if not np.isfinite(arr).all():
+        if not all(slab_results(lambda s: np.isfinite(s).all(), arr)):
             raise RuntimeError(f"non-finite values in {name} -- refusing to write input_{n}")
     if float(data["exner_total"].min()) <= 0.0 or float(data["density"].min()) <= 0.0:
         raise RuntimeError(f"non-positive exner/density -- refusing to write input_{n}")
@@ -713,6 +842,15 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     print(f"      -> {fname}", flush=True)
 
 
+def build_files(worker, numbers, grid, hi_e, hi_j, z_work):
+    """Build the given input files one after another from freshly opened sources, logging under a worker tag."""
+    if FILE_WORKERS > 1:
+        sys.stdout = LinePrefix(sys.stdout, f"[w{worker}] ")
+    era, jaw = open_sources()
+    for n in numbers:
+        build_one(n, grid, era, jaw, hi_e, hi_j, z_work)
+
+
 def main():
     sel = None
     if len(sys.argv) > 1:
@@ -724,10 +862,19 @@ def main():
             sel = [int(arg)]
     grid = GridTemplate(GRID_FILE)
     era, jaw, hi_e, hi_j, z_work = load_sources(grid)
-    for n in range(N_FILES):
-        if sel is not None and n not in sel:
-            continue
-        build_one(n, grid, era, jaw, hi_e, hi_j, z_work)
+    era.close()
+    if jaw is not None:
+        jaw.close()
+    numbers = [n for n in range(N_FILES) if sel is None or n in sel]
+    context = multiprocessing.get_context("fork")
+    workers = [context.Process(target=build_files, args=(w, numbers[w::FILE_WORKERS], grid, hi_e, hi_j, z_work))
+               for w in range(min(FILE_WORKERS, len(numbers)))]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    if any(worker.exitcode for worker in workers):
+        raise SystemExit("a file worker failed")
 
 
 if __name__ == "__main__":

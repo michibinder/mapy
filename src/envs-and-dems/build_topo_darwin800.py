@@ -59,7 +59,7 @@ CONFIG = {
     "out_mean": f"{_DATA}/pmap-topos/darwin_0800m_1020x764_meanorog.nc",
     # the land mask is orog > 1 m, so a new orography needs its own z0 file; the VALUE
     # stays 0.5 m so that orography is the single variable under test
-    "out_z0_mean": f"{_DATA}/pmap-topos/darwin_0800m_z0_1020x764_meanorog_z05.nc",
+    "out_z0_mean": f"{_DATA}/pmap-topos/darwin_0800m_z0_1020x764_meanorog_z01.nc",
 }
 
 

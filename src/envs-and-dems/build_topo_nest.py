@@ -27,14 +27,15 @@ CONFIG = {
     "chunk_rows": 1000,
     "out": str(BASE / "mapy/data/pmap-topos/sam_4000m_1100x900_fullorog.nc"),
     "out_mean": str(BASE / "mapy/data/pmap-topos/sam_4000m_1100x900_meanorog.nc"),
-    "out_z0": str(BASE / "mapy/data/pmap-topos/sam_z0_1100x900_z05.nc"),
-    "out_z0_mean": str(BASE / "mapy/data/pmap-topos/sam_z0_1100x900_meanorog_z05.nc"),
-    "z0_comment": "effective roughness for rugged Andean terrain / unresolved orographic drag",
+    "out_z0": str(BASE / "mapy/data/pmap-topos/sam_z0_1100x900_z01.nc"),
+    "out_z0_mean": str(BASE / "mapy/data/pmap-topos/sam_z0_1100x900_meanorog_z01.nc"),
+    "z0_comment": "the PMAP default roughness length",
 }
 
-Z0_LAND = 0.5
+Z0_LAND = 0.1
 Z0_SEA = 2.0e-4
 Z0_OROG_THRESHOLD_M = 1.0
+Z0_FILE_TAG = f"_z{Z0_LAND:.1f}".replace(".", "")
 
 
 def tf(zeta):
@@ -134,6 +135,9 @@ def smooth_gaussian(z, cutoff_dx):
 
 def write_orog_and_z0(cfg, z, orog_path, z0_path, coarsen):
     """Write the orography file and the derived roughness-length file for the grid in cfg."""
+    if not str(z0_path).endswith(f"{Z0_FILE_TAG}.nc"):
+        raise SystemExit(f"{z0_path} does not end in {Z0_FILE_TAG}.nc, the tag of the land roughness {Z0_LAND} m "
+                         "this builder writes; rename the output")
     dx_km = cfg["dx"] / 1000.0
     x_local = (np.arange(cfg["nx"]) - (cfg["nx"] - 1) / 2.0) * dx_km
     y_local = (np.arange(cfg["ny"]) - (cfg["ny"] - 1) / 2.0) * dx_km

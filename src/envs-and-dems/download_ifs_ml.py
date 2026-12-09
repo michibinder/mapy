@@ -437,14 +437,14 @@ def log_utc(message, out=None):
     print(f"{utc_now():%Y-%m-%d %H:%M:%S}Z {message}\n", end="", file=out, flush=True)
 
 
-def fetch(client, req, target):
-    """Run one request with its own client, logging to target's .log (with the traceback of a
-    failure); True on success."""
+def fetch(client, req, target, tries=3):
+    """Run one request with its own client in at most `tries` submissions, logging to target's .log
+    (with the traceback of a failure); True on success."""
     log_utc(f"[run ] {target}")
     try:
         with open(os.path.splitext(target)[0] + ".log", "a", buffering=1) as out:
             try:
-                retrieve(client("mars", log=partial(log_utc, out=out)), req, target, out)
+                retrieve(client("mars", log=partial(log_utc, out=out)), req, target, out, tries)
             except Exception:
                 traceback.print_exc(file=out)
                 raise
