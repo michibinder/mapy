@@ -25,6 +25,7 @@ import yaml
 import cmaps
 import filter
 import plt_helper
+from plt_helper import static_field
 
 plt.style.use(Path(__file__).with_name("latex_default.mplstyle"))
 
@@ -340,11 +341,6 @@ def open_slices(sim):
     dsy = xr.open_dataset(f"{d}/slices_y.nc", decode_times=False)
     dsx = xr.open_dataset(f"{d}/slices_x.nc", decode_times=False)
     return dsz, dsy, dsx
-
-
-def static_field(da):
-    """Field without its time axis (record 1, since record 0 can be a NaN dummy)."""
-    return da.isel(time=1) if "time" in da.dims else da
 
 
 def highest_slice(ds, dim):

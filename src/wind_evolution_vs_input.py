@@ -50,6 +50,7 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
 
+import plt_helper
 from lidar_obs_sims_curtains import (
     CASES, LABEL_BOX_CIRCLE, LABEL_BOX_ROUND, OUTDIR, XLBL, XPP, YPP,
     run_config, run_reftime,
@@ -93,7 +94,7 @@ def model_u(rundir, t0, half_km):
     ds = xr.open_dataset(Path(rundir) / "slices_y.nc", decode_times=False)
     sel = x_selection(np.asarray(ds["x"].values, float), half_km)
     u = ds["uvelx"].isel(y=0).values[:, sel, :]              # (t, ncol, z)
-    zcr = ds["zcr"].isel(y=0).values[:, sel, :]
+    zcr = plt_helper.repeat_static_zcr(ds)["zcr"].isel(y=0).values[:, sel, :]
     secs = np.asarray(ds["time"].values, float)
     ds.close()
     ok = np.isfinite(secs)                                   # running sims preallocate records

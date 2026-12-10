@@ -272,6 +272,18 @@ def is_terrain_following(zcr, z):
     return bool(np.any(np.abs(zcr - z) > TERRAIN_FOLLOWING_TOL_M))
 
 
+def static_field(da):
+    """Field without its time axis (record 1, since record 0 can be a NaN dummy)."""
+    return da.isel(time=1) if "time" in da.dims else da
+
+
+def repeat_static_zcr(ds):
+    """Slice dataset with zcr on a time axis: a zcr stored once is repeated along time."""
+    if "time" in ds["zcr"].dims:
+        return ds
+    return ds.assign(zcr=ds["zcr"].expand_dims(time=ds["time"]))
+
+
 def tick_step(span, steps, max_intervals):
     """Smallest of the ascending steps that splits span into at most max_intervals intervals; the largest if none does."""
     return next((s for s in steps if span / s <= max_intervals), steps[-1])
@@ -537,11 +549,11 @@ def preprocess_pmap_xzyz(fpath, slices={"x": 0, "y": 0, "z": [0]}, dimorder="txy
     slices = sanitize_slice_request(fpath, slices)
     cfg = _load_pmap_cfg(fpath)
 
-    dsy = xr.open_dataset(os.path.join(fpath, "slices_y.nc"), decode_times=False, chunks={}).isel(y=slices["y"])
+    dsy = repeat_static_zcr(xr.open_dataset(os.path.join(fpath, "slices_y.nc"), decode_times=False, chunks={})).isel(y=slices["y"])
     dsy0 = xr.open_dataset(os.path.join(fpath, "slices_y.nc"), decode_times=False, chunks={}).isel(y=slices["y"], time=0)
     dsxz = _prepare_pmap_xz_dataset(_augment_pmap_fields(dsy, dsy0, cfg), slices["y"], dimorder)
 
-    dsx = xr.open_dataset(os.path.join(fpath, "slices_x.nc"), decode_times=False, chunks={}).isel(x=slices["x"])
+    dsx = repeat_static_zcr(xr.open_dataset(os.path.join(fpath, "slices_x.nc"), decode_times=False, chunks={})).isel(x=slices["x"])
     dsx0 = xr.open_dataset(os.path.join(fpath, "slices_x.nc"), decode_times=False, chunks={}).isel(x=slices["x"], time=0)
     dsyz = _prepare_pmap_yz_dataset(_augment_pmap_fields(dsx, dsx0, cfg), slices["x"], dimorder)
 

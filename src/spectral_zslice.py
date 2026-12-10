@@ -64,7 +64,7 @@ w = ds.uvelz.isel(time=TIDX, z=ZIDX).values.astype(float)             # (x,y)
 w = w - w.mean()
 th = ds.theta_total.isel(time=TIDX, z=ZIDX).values.astype(float)
 tprime = th - th.mean()
-topo = ds.zcr.isel(time=0, z=0).values.astype(float)                  # surface elev (m)
+topo = plt_helper.static_field(ds.zcr).isel(z=0).values.astype(float)                  # surface elev (m)
 TOPO_LEV = np.linspace(20, 0.5 * np.nanmax(topo), 2)                  # coastline + half-peak, as pmap_slc_lid (itopo==1)
 
 # ----------------------------------------------------------------------------- 2D Butterworth on w (maps, full domain)
