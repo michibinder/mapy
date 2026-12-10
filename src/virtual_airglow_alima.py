@@ -34,7 +34,7 @@ from dyn_overview import (BARB_COLOR, FIG_DPI, OUTBASE, WIND_CMAP, WIND_LABEL, m
                           tprime_plane, RUNDIR, km_label, nearest_index, open_slices, plain_level_index,
                           plot_speed_map, plot_tprime_map, render_records, run_settings, shade_sponges_map,
                           surface_height, tprime_scale, utc_of, utc_stamp, with_retries)
-from cloud_overview import PRECIP_LABEL, PRECIP_LEVELS, WEATHER_LABEL, WEATHER_LABEL_NO_CAPE, draw_weather, model_time_of, weather_settings
+from weather_map import PRECIP_LABEL, PRECIP_LEVELS, WEATHER_LABEL, WEATHER_LABEL_NO_CAPE, draw_weather, field_source, model_time_of, weather_settings
 from lidar_obs_sims_curtains import TEMP_CLIM
 
 plt.style.use(Path(__file__).with_name("latex_default.mplstyle"))
@@ -521,13 +521,13 @@ def center_colorbar(cax, ref_width, span):
 
 
 def require_weather(sim):
-    """weather_settings of the run, or a SystemExit when it has no cube with the cloud fields."""
-    cube = f"{RUNDIR}/{sim}/cube_0.nc"
-    if not os.path.exists(cube):
-        raise SystemExit(f"--weather needs {cube} with the 2D cloud fields; {sim} has no cube_0.nc")
-    with xr.open_dataset(cube, decode_times=False) as ds:
+    """weather_settings of the run, or a SystemExit when neither its slices_z.nc nor its cube holds the cloud fields."""
+    source = field_source(sim)
+    if not os.path.exists(source):
+        raise SystemExit(f"--weather needs {source} with the 2D cloud fields; {sim} has neither that nor slices_z.nc with them")
+    with xr.open_dataset(source, decode_times=False) as ds:
         if WEATHER_CLOUD_VAR not in ds:
-            raise SystemExit(f"--weather needs {WEATHER_CLOUD_VAR} in {cube}; the run wrote no cloud output")
+            raise SystemExit(f"--weather needs {WEATHER_CLOUD_VAR} in {source}; the run wrote no cloud output")
     return weather_settings(sim)
 
 
