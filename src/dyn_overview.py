@@ -88,7 +88,7 @@ ICELAND_FRAME = {
 FLIGHT_FRAME = {
     "site": CURTAIN_SITES["track"],
     "lidar_curtain": "track",
-    "lidar_zmin_m": plt_helper.ALIMA_ZMIN_KM * 1e3,
+    "lidar_zmin_m": 0.0,
     "section_xy_m": None,
     "section_rule": "track",
     "axis_names": ("x", "y"),
@@ -113,7 +113,7 @@ REGIONS = {
     "default": {
         "site": CURTAIN_SITES["column"],
         "lidar_curtain": "column",
-        "lidar_zmin_m": 15000.0,
+        "lidar_zmin_m": 0.0,
         "section_xy_m": None,
         "section_rule": "ground",
         "axis_names": ("x", "y"),
@@ -179,16 +179,11 @@ N_PRESSURE_LEVELS = 26
 PRESSURE_LW = 0.35
 PRESSURE_SMOOTH_CELLS = 6.0
 U_SMOOTH_CELLS = (6.0, 10.0)
-ISENTROPES = np.array([275, 285, 295, 305, 315, 330, 350, 375, 400, 430, 470, 520,
-                       580, 650, 730, 830, 950, 1100, 1300, 1550, 1900, 2400, 3100,
-                       4100, 5500, 7300, 9500, 12000, 15500, 20000, 26000, 33000,
-                       42000, 54000, 69000])
-ISENTROPE_LABEL_X = 0.09     # axes fraction: label column, inset from the left spine
-ISENTROPE_LABEL_ZMAX = 0.88  # axes fraction: label ceiling, below the panel title box
-# The list is quasi-geometric (ratio ~1.28), which keeps the isentrope spacing in
-# panel (a) roughly uniform in z; theta grows to ~7e4 K at the 120 km model top, so
-# the list must run that far or the contours stop dead around 90 km (the old 9500 K
-# ceiling). Extend it if a run's lid goes higher.
+U_CONTOUR_RANGE = 165.0
+U_CONTOUR_LW = 0.35
+U_ZERO_LW = 1.7
+WIND_MAP_ISOBAR_DENSITY = 1.3
+WIND_MAP_ISOBAR_LW = 0.25
 SECTION_NEAR_M = 25e3
 SECTION_ALONG_DEG = 30.0
 SECTION_AIRBORNE_M = 1000.0
@@ -452,6 +447,14 @@ def fixed_pressure_levels(dsz, kz, last, reduce, n=N_PRESSURE_LEVELS):
     return lev[:0]
 
 
+def denser_levels(levels, density):
+    """Levels from levels[0] to levels[-1] at 1/density of their step; unchanged for fewer than 2 levels."""
+    if len(levels) < 2 or density == 1.0:
+        return levels
+    step = float(levels[1] - levels[0]) / density
+    return np.arange(levels[0], levels[-1] + 0.01 * step, step)
+
+
 def draw_isobars(ax, x, y, dsz, it, kz, levels, color, lw, reduce, labels=True):
     """Smoothed isobars with every 5th level labelled (unless `labels` is False); nothing for fewer than 2 levels."""
     if len(levels) < 2:
@@ -557,31 +560,14 @@ def gw_field(ds, it, sel_dim, sel_idx, variant, dh_m, cutoff_m):
     return t - filter.butterworth_lowpass_axes(t, dh_m, cutoff_m, axes=(0,))
 
 
-def isentrope_label_points(th_xz, x, zk, every=4):
-    """Manual clabel anchors for panel (a): put every `every`-th isentrope's label on a
-    vertical line inset from the left spine, at the altitude where the local theta
-    profile there crosses that level. Returns (levels, points) for ax.clabel(manual=...),
-    which labels the contour nearest each point among the levels passed.
-
-    Automatic placement dropped labels on the left spine, where they were clipped, and
-    -- once ISENTROPES was extended to the 120 km lid -- on top of the panel title box.
-    The anchor column sits upwind of the wave field, so the crossing altitude is a clean
-    match for the intended contour. Levels that stay inside the title band, or that the
-    column never crosses, are simply left unlabelled; the contours are still drawn."""
-    ix = int(np.argmin(np.abs(x - (x[0] + ISENTROPE_LABEL_X * (x[-1] - x[0])))))
-    prof = np.maximum.accumulate(np.nan_to_num(th_xz[ix, :], nan=0.0))  # interp needs increasing xp
-    xl = float(x[ix])
-    zmax = zk[0] + ISENTROPE_LABEL_ZMAX * (zk[-1] - zk[0])
-    levels, pts = [], []
-    for lev in ISENTROPES[::every]:
-        if not prof[0] <= lev <= prof[-1]:
-            continue
-        zl = float(np.interp(lev, prof, zk))
-        if zl > zmax:
-            continue
-        levels.append(lev)
-        pts.append((xl, zl))
-    return levels, pts
+def draw_u_contours(ax, h, zk, u, step):
+    """Contours of the zonal wind u (h, z), smoothed over U_SMOOTH_CELLS, every `step` m/s on a vertical section:
+    negative dashed, u = 0 bold."""
+    u = scipy.ndimage.gaussian_filter(u, U_SMOOTH_CELLS)
+    lev = np.arange(-U_CONTOUR_RANGE, U_CONTOUR_RANGE + 0.1, step)
+    lev = lev[np.abs(lev) > 0.1]
+    ax.contour(h, zk, u.T, levels=lev, colors="black", linewidths=U_CONTOUR_LW, negative_linestyles="dashed")
+    ax.contour(h, zk, u.T, levels=[0.0], colors="black", linewidths=U_ZERO_LW)
 
 
 def lidar_curtain(sim, x_m, y_m, z0_m, records, variant="t"):
@@ -708,9 +694,10 @@ def cube_footprints(sim):
 
 
 def plot_speed_map(ax, dsz, it, kz, lev, cmap, terr, barbcolor, S, barb_kz=None, sections=True, coast=None,
-                   barbs=True, isobar_labels=True):
-    """Wind-speed map with isobars (labelled unless `isobar_labels` is False), barbs (unless `barbs` is False), absorber
-    edges, coastline, section lines (unless `sections` is False) and cube boxes."""
+                   barbs=True, isobar_labels=True, isobar_density=1.0, isobar_lw=PRESSURE_LW):
+    """Wind-speed map with isobars (labelled unless `isobar_labels` is False; `isobar_density` times the run's levels,
+    line width `isobar_lw`), barbs (unless `barbs` is False), absorber edges, coastline, section lines (unless
+    `sections` is False) and cube boxes."""
     x = dsz.x.values / 1e3
     y = dsz.y.values / 1e3
     u = dsz.uvelx.isel(time=it, z=kz).values
@@ -718,7 +705,8 @@ def plot_speed_map(ax, dsz, it, kz, lev, cmap, terr, barbcolor, S, barb_kz=None,
     spd = np.sqrt(u**2 + v**2)
     fine = plt_helper.halved_bins(lev)
     cf = ax.contourf(x, y, spd.T, levels=fine, cmap=cmap, norm=level_norm(fine, cmap), extend="max")
-    draw_isobars(ax, x, y, dsz, it, kz, S.plevs[kz], "black", PRESSURE_LW, S.reduce[kz], isobar_labels)
+    draw_isobars(ax, x, y, dsz, it, kz, denser_levels(S.plevs[kz], isobar_density), "black", isobar_lw, S.reduce[kz],
+                 isobar_labels)
     if barbs:
         s = S.barb_stride
         kb = kz if barb_kz is None else barb_kz
@@ -893,14 +881,7 @@ def render_frame(args):
     dx_m = float(dsy.x.values[1] - dsy.x.values[0])
     gw_xz = gw_field(dsy, it_y, "y", S.jy, S.variant, dx_m, S.cutoff)
     ax_a.pcolormesh(x, zk, gw_xz.T, cmap=gw_cmap, rasterized=True, **gw_scale)
-    th_xz = dsy.theta_total.isel(time=it_y, y=S.jy).values
-    lab_lev, lab_pts = isentrope_label_points(th_xz, x, zk)
-    plain_lev = [lev for lev in ISENTROPES if lev not in lab_lev]
-    if plain_lev:
-        ax_a.contour(x, zk, th_xz.T, levels=plain_lev, colors="dimgray", linewidths=0.35)
-    if lab_pts:
-        cs_lab = ax_a.contour(x, zk, th_xz.T, levels=lab_lev, colors="dimgray", linewidths=0.35)
-        ax_a.clabel(cs_lab, manual=lab_pts, fontsize=6, fmt="%g K")
+    draw_u_contours(ax_a, x, zk, dsy.uvelx.isel(time=it_y, y=S.jy).values, S.u_contour_step)
     zda = static_field(dsy.zcr.isel(y=S.jy))
     ax_a.plot(x, zda.values[:, 0] / 1e3, lw=1.5, color="black")
     ax_a.axvline(S.x_yz / 1e3, color="black", ls="--", lw=0.8)
@@ -917,13 +898,7 @@ def render_frame(args):
     dy_m = float(dsx.y.values[1] - dsx.y.values[0])
     gw_yz = gw_field(dsx, it_x, "x", S.ix, S.variant, dy_m, S.cutoff)
     ax_b.pcolormesh(yy, zk, gw_yz.T, cmap=gw_cmap, rasterized=True, **gw_scale)
-    uu = dsx.uvelx.isel(time=it_x, x=S.ix).values
-    uu = scipy.ndimage.gaussian_filter(uu, U_SMOOTH_CELLS)
-    ulev = np.arange(-165.0, 165.1, S.u_contour_step)
-    ulev = ulev[np.abs(ulev) > 0.1]
-    ax_b.contour(yy, zk, uu.T, levels=ulev, colors="black", linewidths=0.35,
-                 negative_linestyles="dashed")
-    ax_b.contour(yy, zk, uu.T, levels=[0.0], colors="black", linewidths=1.7)
+    draw_u_contours(ax_b, yy, zk, dsx.uvelx.isel(time=it_x, x=S.ix).values, S.u_contour_step)
     zdx = static_field(dsx.zcr.isel(x=S.ix))
     ax_b.plot(yy, zdx.values[:, 0] / 1e3, lw=1.5, color="black")
     ax_b.axvline(S.y_xz / 1e3, color="black", ls="--", lw=0.8)
@@ -983,14 +958,16 @@ def render_frame(args):
         barb_color = BARB_COLOR
     else:
         cmap_low, cmap_up, barb_color = cmc.tokyo, cmc.batlow, TWO_SCALE_BARB_COLOR
+    thin = {"isobar_lw": WIND_MAP_ISOBAR_LW}
+    dense = {**thin, "isobar_density": WIND_MAP_ISOBAR_DENSITY}
     cf_low = plot_speed_map(ax_g, dsz, it, kz_low, S.speed_lev_low, cmap_low,
-                            terr, barb_color, S, barb_kz=S.kz_sfc)
+                            terr, barb_color, S, barb_kz=S.kz_sfc, **dense)
     panel_letter(ax_g, "g")
     panel_label(ax_g, f"z: {km_label(dsz.z.values[kz_low])} km")
-    cf_up = plot_speed_map(ax_h, dsz, it, kz_mid, S.speed_lev_up, cmap_up, terr, barb_color, S)
+    cf_up = plot_speed_map(ax_h, dsz, it, kz_mid, S.speed_lev_up, cmap_up, terr, barb_color, S, barbs=False, **dense)
     panel_letter(ax_h, "h")
     panel_label(ax_h, f"z: {km_label(dsz.z.values[kz_mid])} km")
-    plot_speed_map(ax_i, dsz, it, kz_top, S.speed_lev_up, cmap_up, terr, barb_color, S)
+    plot_speed_map(ax_i, dsz, it, kz_top, S.speed_lev_up, cmap_up, terr, barb_color, S, barbs=False, **thin)
     panel_letter(ax_i, "i")
     panel_label(ax_i, f"z: {km_label(dsz.z.values[kz_top])} km")
     if S.flight:
