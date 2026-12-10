@@ -52,6 +52,18 @@ MAP_PARALLEL_OFFSET_DEG = 4.0
 MAP_ASPECT = 1.9
 CAMERA_ORDER = ("left", "zenith", "right")
 OFFSET_COUNTS = {"left": 6080.0, "zenith": 5550.0, "right": 6450.0}
+GAIN_MODES = ("high", "low")
+HIGH, LOW = range(len(GAIN_MODES))
+LOW_GAIN_OFFSET_COUNTS = {"left": 2752.0, "zenith": 2692.0, "right": 3221.0}
+LOW_GAIN_RATIO = 10.5
+GAIN_GAP_S = 5.0
+GAIN_PERCENTILE = 1.0
+GAIN_FRAME_STEP = 10
+MIN_LOW_GAIN_BAD_BACKGROUNDS = 3
+MASK_SUN_MAX_DEG = -12.0
+MIN_NIGHT_BACKGROUNDS = 10
+LOW_GAIN_MASK_SUN_MAX_DEG = -10.0
+REPEAT_KEYS = ("serial", "stamp", "latitude", "longitude", "altitude", "roll", "pitch", "trueheading")
 NAV_KEYS = ("time", "serial", "exposure_time", "latitude", "longitude", "altitude", "roll", "pitch", "trueheading")
 POSITION_KEYS = ("latitude", "longitude", "altitude", "roll", "pitch")
 ATTITUDE_KEYS = POSITION_KEYS + ("trueheading",)
@@ -64,7 +76,7 @@ SATURATION_COUNTS = 16000.0
 SATURATION_GROW_PX = 3
 MIN_SIGNAL_COUNTS = 800.0
 SIGNAL_SUBSAMPLE = 7
-SUN_ELEVATION_MAX_DEG = -12.0
+SUN_ELEVATION_MAX_DEG = -7.5
 ALTITUDE_MIN_M = 10000.0
 ROLL_LIMIT_DEG = 5.0
 NAV_MAX_GAP_S = 1.0
@@ -82,6 +94,12 @@ HOT_SIGMA = 8.0
 NOISE_FACTOR = 3.0
 BAD_FILE_FRACTION = 0.5
 VALID_TOL = 1.0e-4
+LEVEL_SUN_FULL_DEG = -11.0
+LEVEL_SUN_NONE_DEG = -13.0
+LEVEL_WINDOW_S = 60.0
+LEVEL_MAX_GAP_S = 30.0
+NEAREST_BLOCK_FRACTION = 0.5
+FEATHER_KM = 4.7
 LAYER_HEIGHT_M = 85500.0
 LAYER_COORDINATE_DIGITS = 4
 LAYER_ITERATIONS = 3
@@ -110,6 +128,10 @@ LOOP_S = 600.0
 FIG_DPI = 110
 FIG_SIZE_IN = (15.0, 12.9)
 HEIGHT_RATIOS = (0.4, 1.9, 3.85)
+ORIENTED_FIG_SIZE_IN = (15.0, 14.8)
+ORIENTED_HEIGHT_RATIOS = (0.4, 2.85, 3.85)
+SIGNED_PERMUTATIONS = (tuple(((a, 0), (0, b)) for a in (1, -1) for b in (1, -1))
+                       + tuple(((0, a), (b, 0)) for a in (1, -1) for b in (1, -1)))
 LAYOUT_PADS = {"w_pad": 0.052, "h_pad": 0.088, "wspace": 0.0, "hspace": 0.0}
 CBAR_COLUMNS = (1.0, 2.0, 1.0)
 CBAR_LABEL = r"OH brightness perturbation / %"
@@ -155,6 +177,19 @@ MASK_LABEL_BOX = {"boxstyle": "round,pad=0.25", "lw": 0.5, "facecolor": "white",
 MASK_LABEL_KEEP_OUT = ((0.0, 0.25, 0.0, 0.1), (0.88, 1.0, 0.0, 0.12), (0.0, 0.28, 0.66, 1.0), (0.6, 1.0, 0.86, 1.0))
 MASK_BOUNDARY_STYLE = {"colors": "black", "linewidths": 0.6}
 PANEL_PX_PER_IMAGE_PX = 1.62
+KM_TICK_STEPS = ((5.0, 1.0), (10.0, 2.0), (20.0, 5.0), (25.0, 5.0), (50.0, 10.0), (100.0, 20.0))
+KM_TICK_MAX_INTERVALS = 7
+KM_TICK_GAP_PX = 3.0
+KM_LABEL_FONTSIZE = 9
+KM_LABEL_HALO = 1.6
+KM_LABEL_GAP_PT = 3.0
+KM_LABEL_PAD_PT = 2.0
+ALONG_LABEL = "along track / km"
+ROW_GAP_IN = 0.15
+ROW_HOLDER = "camera row"
+MAP_LABEL = "map"
+NOMINAL_NAV = {"time": 0.0, "latitude": 70.0, "longitude": 0.0, "altitude": 12000.0, "roll": 0.0, "pitch": 0.0,
+               "trueheading": 0.0, "sun": -20.0}
 
 
 def robust_spread(values, axis=None):
@@ -358,7 +393,7 @@ def fine_times(stamps):
 
 def read_navigation(path):
     """Per-frame 1D variables of a camera file (missing values NaN, `time` rebuilt to sub-second resolution, raw stamps
-    in `stamp`), the sun elevation and the flags `valid` (position and attitude present) and `selected`."""
+    in `stamp`), the sun elevation, the gain mode and the flags `valid`, `usable` and `selected`."""
     with netCDF4.Dataset(path) as nc:
         nav = {k: np.ma.filled(nc.variables[k][:].astype(float), np.nan) for k in NAV_KEYS}
     for k in ATTITUDE_KEYS:
@@ -367,10 +402,54 @@ def read_navigation(path):
     nav["time"] = fine_times(nav["stamp"])
     nav["valid"] = np.all([np.isfinite(nav[k]) for k in ATTITUDE_KEYS], axis=0)
     nav["sun"] = sun_elevation(nav["time"], nav["latitude"], nav["longitude"])
+    nav["gain"] = gain_modes(path, nav)
     nav["usable"] = (nav["valid"] & (nav["sun"] < SUN_ELEVATION_MAX_DEG) & (nav["altitude"] > ALTITUDE_MIN_M)
                      & np.isclose(nav["exposure_time"], EXPOSURE_S))
     nav["selected"] = nav["usable"] & (np.abs(nav["roll"]) < ROLL_LIMIT_DEG)
     return nav
+
+
+def gain_modes(path, nav):
+    """Gain mode (HIGH, LOW) of every frame of a file: a camera's frames between recording gaps of more than GAIN_GAP_S
+    are low gain when the median of their GAIN_PERCENTILE percentiles lies below the camera's high-gain zero level."""
+    gain = np.full(nav["time"].size, HIGH, dtype=np.int8)
+    with netCDF4.Dataset(path) as nc:
+        var = nc.variables["image_raw"]
+        var.set_auto_mask(False)
+        for cam in CAMERA_ORDER:
+            idx = np.flatnonzero(nav["serial"] == OH_CAMERAS[cam]["serial"])
+            for run in np.split(idx, np.flatnonzero(np.diff(nav["time"][idx]) > GAIN_GAP_S) + 1):
+                if run.size == 0:
+                    continue
+                flat = var[run[::GAIN_FRAME_STEP]].reshape(-1, CAMERA_NY * CAMERA_NX)[:, ::SIGNAL_SUBSAMPLE]
+                if np.median(np.percentile(flat, GAIN_PERCENTILE, axis=1)) < OFFSET_COUNTS[cam]:
+                    gain[run] = LOW
+    return gain
+
+
+def zero_level(cam, gain):
+    """Zero level [counts, float32] of camera `cam` in the gain mode(s) gain."""
+    return np.where(np.asarray(gain) == LOW, LOW_GAIN_OFFSET_COUNTS[cam], OFFSET_COUNTS[cam]).astype(np.float32)
+
+
+def min_signal(gain):
+    """Least signal above the zero level [counts, float32] of a lit frame in the gain mode(s) gain."""
+    return np.where(np.asarray(gain) == LOW, MIN_SIGNAL_COUNTS / LOW_GAIN_RATIO, MIN_SIGNAL_COUNTS).astype(np.float32)
+
+
+def mark_repeats(navs):
+    """Flag `repeat` on frames with navigation that an earlier file of navs already holds (same REPEAT_KEYS) and drop
+    them from the selection; returns their number."""
+    seen, total = set(), 0
+    for nav in navs:
+        rows = np.ascontiguousarray(np.column_stack([nav[k] for k in REPEAT_KEYS]))
+        keys = [row.tobytes() if ok else None for row, ok in zip(rows, nav["valid"])]
+        nav["repeat"] = np.array([k is not None and k in seen for k in keys], dtype=bool)
+        seen.update(k for k in keys if k is not None)
+        nav["usable"] &= ~nav["repeat"]
+        nav["selected"] &= ~nav["repeat"]
+        total += int(nav["repeat"].sum())
+    return total
 
 
 def navigation_at(nav, t):
@@ -427,16 +506,16 @@ def camera_frames(nav, cam, extra=None, flag="selected"):
     return np.flatnonzero(keep if extra is None else keep & extra)
 
 
-def lit_frames(cube, cam, sky=None):
-    """Frames whose median counts (over the pixels in the per-frame mask sky, default all) lie at least
-    MIN_SIGNAL_COUNTS above the camera offset (dark frames fail)."""
+def lit_frames(cube, cam, gain, sky=None):
+    """Frames whose median counts (over the pixels in the per-frame mask sky, default all) lie at least min_signal
+    above the camera's zero level in the frame's gain mode (gain per frame; dark frames fail)."""
     flat = cube.reshape(len(cube), CAMERA_NY * CAMERA_NX)[:, ::SIGNAL_SUBSAMPLE]
     if sky is None:
         level = np.median(flat, axis=1)
     else:
         keep = sky.reshape(len(sky), CAMERA_NY * CAMERA_NX)[:, ::SIGNAL_SUBSAMPLE]
         level = np.array([np.median(f[m]) if m.any() else -np.inf for f, m in zip(flat, keep)])
-    return level - OFFSET_COUNTS[cam] >= MIN_SIGNAL_COUNTS
+    return level - zero_level(cam, gain) >= min_signal(gain)
 
 
 def heading_difference(a, b):
@@ -461,33 +540,50 @@ def heading_segments(headings):
     return np.split(np.arange(len(headings)), starts[1:])
 
 
+def mode_segments(headings, gains):
+    """heading_segments of the frames of each gain mode (the frames of one mode on both sides of a stretch of the
+    other mode together); list of index arrays."""
+    return [run[seg] for run in (np.flatnonzero(gains == mode) for mode in np.unique(gains))
+            for seg in heading_segments(headings[run])]
+
+
+def segment_entries(cam, nav, idx, cube):
+    """Background entries of the frames idx (counts cube) of camera `cam` in one file: one per gain mode and heading
+    segment with at least MIN_BACKGROUND_FRAMES frames."""
+    entries = []
+    for seg in mode_segments(nav["trueheading"][idx], nav["gain"][idx]):
+        if seg.size < MIN_BACKGROUND_FRAMES:
+            continue
+        part = cube[seg]
+        noise = robust_spread(np.diff(part, axis=0), axis=0) / np.sqrt(2.0)
+        entries.append({"camera": cam, "gain": int(nav["gain"][idx[seg[0]]]),
+                        "time": float(nav["time"][idx[seg]].mean()),
+                        "heading": mean_heading(nav["trueheading"][idx[seg]]), "frames": int(seg.size),
+                        "roll": float(nav["roll"][idx[seg]].mean()), "pitch": float(nav["pitch"][idx[seg]].mean()),
+                        "altitude": float(nav["altitude"][idx[seg]].mean()), "sun": float(nav["sun"][idx[seg]].mean()),
+                        "median": np.median(part, axis=0), "noise": noise.astype(np.float32), "peak": part.max(axis=0)})
+    return entries
+
+
 def background_task(task):
-    """Pass 1 worker: per camera and heading segment of the selected lit frames of one file (at least
-    MIN_BACKGROUND_FRAMES) a background entry, and per camera the number of selected frames rejected as dark."""
+    """Pass 1 worker: the background entries of the selected lit frames of one file (segment_entries), those of its
+    frames with the Sun below MASK_SUN_MAX_DEG for the masks, and per camera the number of frames rejected as dark."""
     path, nav = task
-    entries, dark = [], {}
+    entries, masks, dark = [], [], {}
     with netCDF4.Dataset(path) as nc:
         var = nc.variables["image_raw"]
         var.set_auto_mask(False)
         for cam in CAMERA_ORDER:
             idx = camera_frames(nav, cam)
             cube = var[idx].astype(np.float32) if idx.size else np.empty((0, CAMERA_NY, CAMERA_NX), np.float32)
-            lit = lit_frames(cube, cam)
+            lit = lit_frames(cube, cam, nav["gain"][idx])
             dark[cam] = int((~lit).sum())
             idx, cube = idx[lit], cube[lit]
-            for seg in heading_segments(nav["trueheading"][idx]):
-                if seg.size < MIN_BACKGROUND_FRAMES:
-                    continue
-                part = cube[seg]
-                noise = robust_spread(np.diff(part, axis=0), axis=0) / np.sqrt(2.0)
-                entries.append({"camera": cam, "time": float(nav["time"][idx[seg]].mean()),
-                                "heading": mean_heading(nav["trueheading"][idx[seg]]), "frames": int(seg.size),
-                                "roll": float(nav["roll"][idx[seg]].mean()),
-                                "pitch": float(nav["pitch"][idx[seg]].mean()),
-                                "altitude": float(nav["altitude"][idx[seg]].mean()),
-                                "median": np.median(part, axis=0), "noise": noise.astype(np.float32),
-                                "peak": part.max(axis=0)})
-    return entries, dark
+            found = segment_entries(cam, nav, idx, cube)
+            entries += found
+            night = nav["sun"][idx] < MASK_SUN_MAX_DEG
+            masks += found if night.all() else segment_entries(cam, nav, idx[night], cube[night])
+    return entries, masks, dark
 
 
 def bad_pixels(have):
@@ -508,22 +604,41 @@ def bad_pixels(have):
     return (seen > 0) & (flagged >= BAD_FILE_FRACTION * seen)
 
 
-def background_at(t, heading, series):
-    """Background images at frame times t from the entries (times, headings, stack) within HEADING_TOL_DEG of the frame
-    heading: linear in time between the two that bracket t, else the nearest; NaN if none is near enough in time."""
+def background_at(t, heading, gain, series):
+    """Backgrounds at frame times t from the entries of the frame's gain mode within HEADING_TOL_DEG: linear in time
+    between the two that bracket t, else the nearest (NaN if none is near); also their attitude and the nearest flag."""
     out = np.full((len(t), CAMERA_NY, CAMERA_NX), np.nan, dtype=np.float32)
+    attitude = np.full((len(t), 3), np.nan)
+    nearest = np.zeros(len(t), dtype=bool)
     for k, tk in enumerate(t):
-        match = np.flatnonzero(heading_difference(series[1], heading[k]) <= HEADING_TOL_DEG)
-        times, stack = series[0][match], series[2][match]
+        match = np.flatnonzero((heading_difference(series[1], heading[k]) <= HEADING_TOL_DEG)
+                               & (series[3] == gain[k]))
+        times, stack, att = series[0][match], series[2][match], series[4][match]
         j = int(np.searchsorted(times, tk))
         if 0 < j < times.size and times[j] - times[j - 1] <= MAX_BACKGROUND_GAP_S:
             w = (tk - times[j - 1]) / (times[j] - times[j - 1])
             out[k] = (1.0 - w) * stack[j - 1] + w * stack[j]
+            attitude[k] = (1.0 - w) * att[j - 1] + w * att[j]
         elif times.size:
             near = int(np.argmin(np.abs(times - tk)))
             if abs(times[near] - tk) <= MAX_BACKGROUND_GAP_S / 2.0:
                 out[k] = stack[near]
-    return out
+                attitude[k] = att[near]
+                nearest[k] = True
+    return out, attitude, nearest
+
+
+def twilight_weight(sun):
+    """Weight of the block level at the Sun elevation sun [deg]: 1 above LEVEL_SUN_FULL_DEG, 0 below
+    LEVEL_SUN_NONE_DEG, linear in between."""
+    return float(np.clip((sun - LEVEL_SUN_NONE_DEG) / (LEVEL_SUN_FULL_DEG - LEVEL_SUN_NONE_DEG), 0.0, 1.0))
+
+
+def attitude_ratio(cam, attitude, background_attitude, layer_m):
+    """Van Rhijn brightness of the pixels of camera `cam` at the attitude (roll, pitch, altitude) over that at the
+    background's."""
+    v = [van_rhijn(zenith_cosines(cam, a[0], a[1]), a[2], layer_m) for a in (attitude, background_attitude)]
+    return (v[0] / v[1]).astype(np.float32)
 
 
 def flat_field(have, cam, layer_m):
@@ -554,12 +669,12 @@ def turn_backgrounds(cube, sky_cos, cam, flat, altitude_m, layer_m):
     return np.where(sky, off + level[:, None, None] * model, np.nan).astype(np.float32)
 
 
-def perturbation(counts, background, cam, bad):
-    """Relative brightness perturbation [%], (counts - offset) / (background - offset) - 1, zero where invalid, and
-    the validity (unsaturated, not a bad pixel, background at least MIN_SIGNAL_COUNTS above the offset)."""
-    off = OFFSET_COUNTS[cam]
+def perturbation(counts, background, cam, gain, bad):
+    """Relative brightness perturbation [%] against the background with the zero level of the gain mode, zero where
+    invalid, and the validity (unsaturated, no bad pixel, background at least min_signal above the offset)."""
+    off = zero_level(cam, gain)
     with np.errstate(invalid="ignore"):
-        valid = ~grown_saturation(counts) & ~bad & (background - off >= MIN_SIGNAL_COUNTS)
+        valid = ~grown_saturation(counts) & ~bad & (background - off >= min_signal(gain))
     a = 100.0 * ((counts - off) / np.where(valid, background - off, 1.0) - 1.0)
     return np.where(valid, a, 0.0).astype(np.float32), valid
 
@@ -580,15 +695,15 @@ def clipped_mean(stack, min_frames=MIN_PIXEL_FRAMES):
     return np.where(count >= min_frames, centre, np.nan).astype(np.float32), count.astype(np.uint8)
 
 
-def warped_stack(cube, backgrounds, cam, bad, points, origins, matrices):
-    """Perturbation frames (n, ny, nx) of one camera sampled where the block's layer points appear from each frame's own
-    navigation, NaN where invalid, and per pixel the number of frames that see the point and are saturated there."""
+def warped_stack(cube, backgrounds, cam, gain, bad, points, origins, matrices):
+    """Perturbation frames (n, ny, nx) of one camera in one gain mode sampled where the block's layer points appear from
+    each frame's navigation (NaN where invalid), and per pixel the number of frames that see the point saturated."""
     stack = np.empty((len(cube), CAMERA_NY, CAMERA_NX), dtype=np.float32)
     seen = np.zeros((CAMERA_NY, CAMERA_NX), dtype=np.int32)
     saturated = np.zeros((CAMERA_NY, CAMERA_NX), dtype=np.int32)
     everywhere = np.ones((CAMERA_NY, CAMERA_NX), dtype=bool)
     for k in range(len(cube)):
-        a, valid = perturbation(cube[k], backgrounds[k], cam, bad)
+        a, valid = perturbation(cube[k], backgrounds[k], cam, gain, bad)
         x, y = view_coordinates(cam, points, origins[k], matrices[k])
         stack[k] = sample(a, valid, x, y)
         s = sample(grown_saturation(cube[k]).astype(np.float32), everywhere, x, y)
@@ -639,19 +754,27 @@ def min_block_frames(block_s):
 
 
 def frame_backgrounds(nav, idx, cube, cam, series, flat, turn, altitude_m, layer_m):
-    """Backgrounds of the frames idx (counts cube) of a file and, for a turn block, the per-frame mask of the pixels
-    within ZENITH_LIMIT_DEG (None in level flight): heading-matched entries (background_at) or turn_backgrounds."""
+    """Backgrounds of the frames idx of a file (background_at, in level flight scaled by the attitude ratio, or
+    turn_backgrounds), the turn mask within ZENITH_LIMIT_DEG (None in level flight), median ratio and nearest flag."""
     if not turn:
-        return background_at(nav["time"][idx], nav["trueheading"][idx], series), None
+        bg, attitude, nearest = background_at(nav["time"][idx], nav["trueheading"][idx], nav["gain"][idx], series)
+        applied = np.ones(idx.size)
+        off = zero_level(cam, nav["gain"][idx])
+        for k, i in enumerate(idx):
+            if np.isfinite(attitude[k]).all():
+                ratio = attitude_ratio(cam, (nav["roll"][i], nav["pitch"][i], nav["altitude"][i]), attitude[k], layer_m)
+                bg[k] = off[k] + (bg[k] - off[k]) * ratio
+                applied[k] = np.median(ratio)
+        return bg, None, applied, nearest
     sky_cos = np.array([zenith_cosines(cam, nav["roll"][k], nav["pitch"][k]) for k in idx]).reshape(
         -1, CAMERA_NY, CAMERA_NX)
     return (turn_backgrounds(cube, sky_cos, cam, flat, altitude_m, layer_m),
-            sky_cos >= np.cos(np.radians(ZENITH_LIMIT_DEG)))
+            sky_cos >= np.cos(np.radians(ZENITH_LIMIT_DEG)), np.ones(idx.size), np.zeros(idx.size, dtype=bool))
 
 
 def block_task(task):
-    """Pass 2 worker: motion-compensated, clipped co-adds per camera of every level and turn block of block_s seconds of
-    one file, with the block-centre navigation, frame statistics, mask reasons and layer coordinates per pixel."""
+    """Pass 2 worker: motion-compensated, clipped co-adds per camera of every level and turn block of one file from the
+    frames of the camera's majority gain mode, with navigation, gain, frame statistics, mask reasons and coordinates."""
     path, nav, backgrounds, bad, layer_m, block_s, flats = task
     t = nav["time"]
     nblocks = max(1, int(round((t[-1] - t[0]) / block_s)))
@@ -672,32 +795,78 @@ def block_task(task):
             origin = ecef_from_geodetic(centre["latitude"], centre["longitude"], centre["altitude"])
             matrix = body_from_ecef(centre)
             rec = {"nav": centre, "turn": turn, "image": {}, "count": {}, "frames": {}, "reason": {}, "trend": {},
-                   "layer": {}, "roll": []}
+                   "layer": {}, "gain": {}, "roll": [], "ratio": {}, "nearest": {}}
             for cam in CAMERA_ORDER:
                 idx = camera_frames(nav, cam, block == b, "usable" if turn else "selected")
-                if idx.size < min_frames:
+                mode = LOW if 2 * np.count_nonzero(nav["gain"][idx] == LOW) > idx.size else HIGH
+                idx = idx[nav["gain"][idx] == mode]
+                if idx.size < min_frames or (turn and mode == LOW):
                     continue
                 cube = var[idx].astype(np.float32)
-                bg, sky = frame_backgrounds(nav, idx, cube, cam, backgrounds[cam], flats[cam], turn,
-                                            centre["altitude"], layer_m)
-                keep = np.isfinite(bg).any(axis=(1, 2)) & lit_frames(cube, cam, sky)
-                idx, bg, cube = idx[keep], bg[keep], cube[keep]
+                bg, sky, applied, nearest = frame_backgrounds(nav, idx, cube, cam, backgrounds[cam], flats[cam], turn,
+                                                              centre["altitude"], layer_m)
+                keep = np.isfinite(bg).any(axis=(1, 2)) & lit_frames(cube, cam, nav["gain"][idx], sky)
+                idx, bg, cube, applied, nearest = idx[keep], bg[keep], cube[keep], applied[keep], nearest[keep]
                 if idx.size < min_frames:
                     continue
                 points = pixel_view(cam, gx, gy, origin, matrix, layer_m)
-                stack, seen, saturated = warped_stack(cube, bg, cam, bad[cam], points, origins[idx], matrices[idx])
+                stack, seen, saturated = warped_stack(cube, bg, cam, mode, bad[cam][mode], points, origins[idx],
+                                                      matrices[idx])
                 image, rec["count"][cam] = clipped_mean(stack, min(MIN_PIXEL_FRAMES, min_frames))
                 if turn:
                     image, rec["trend"][cam] = remove_trend(image)
-                rec["image"][cam] = image
                 rec["reason"][cam] = mask_reason(image, seen, saturated, points,
                                                  zenith_cosines(cam, centre["roll"], centre["pitch"]), turn)
+                rec["image"][cam] = image
+                rec["ratio"][cam] = float(np.median(applied))
+                rec["nearest"][cam] = float(np.mean(nearest))
                 rec["layer"][cam] = layer_coordinates(points)
                 rec["frames"][cam] = idx.size
+                rec["gain"][cam] = mode
                 rec["roll"].extend(nav["roll"][idx])
             if rec["image"]:
                 out.append(rec)
     return out
+
+
+def smoothed_level(times, ratios, breaks, window_s=LEVEL_WINDOW_S, max_gap_s=LEVEL_MAX_GAP_S):
+    """Level per block: running median of the image medians of 1 + a/100 over window_s, cut at gaps over max_gap_s and
+    where breaks is set."""
+    t = np.asarray(times, dtype=float)
+    r = np.asarray(ratios, dtype=float)
+    segment = np.cumsum(np.r_[True, (np.diff(t) > max_gap_s) | np.asarray(breaks, dtype=bool)[1:]])
+    level = np.ones(t.size)
+    for s in np.unique(segment):
+        idx = np.flatnonzero(segment == s)
+        for k in idx:
+            near = idx[np.abs(t[idx] - t[k]) <= window_s / 2.0]
+            values = r[near][np.isfinite(r[near])]
+            level[k] = np.median(values) if values.size else 1.0
+    return level
+
+
+def apply_levels(blocks):
+    """Divide the level-block co-adds of each camera in place by smoothed_level to the power max(twilight_weight, 1 for
+    blocks that took the nearest background entry); the applied factor goes to rec["level"]."""
+    blocks.sort(key=lambda r: r["nav"]["time"])
+    for rec in blocks:
+        rec["level"] = {}
+    for cam in CAMERA_ORDER:
+        have = [k for k, r in enumerate(blocks) if cam in r["image"] and not r["turn"]]
+        if not have:
+            continue
+        after_turn = [any(r["turn"] for r in blocks[a + 1:b]) for a, b in zip(have[:-1], have[1:])]
+        gains = [blocks[k]["gain"][cam] for k in have]
+        breaks = np.r_[True, np.array(after_turn, dtype=bool) | (np.diff(gains) != 0)]
+        with np.errstate(invalid="ignore"):
+            medians = [np.nanmedian(1.0 + blocks[k]["image"][cam] / 100.0) for k in have]
+        level = smoothed_level([blocks[k]["nav"]["time"] for k in have], medians, breaks)
+        for k, value in zip(have, level):
+            rec = blocks[k]
+            w = max(twilight_weight(rec["nav"]["sun"]), float(rec["nearest"][cam] > NEAREST_BLOCK_FRACTION))
+            rec["level"][cam] = float(value ** w)
+            rec["image"][cam] = (100.0 * ((1.0 + rec["image"][cam] / 100.0) / rec["level"][cam] - 1.0)).astype(
+                np.float32)
 
 
 def neighbour_backgrounds(series, t0, t1):
@@ -707,8 +876,8 @@ def neighbour_backgrounds(series, t0, t1):
 
 
 def flight_track(navs):
-    """Navigation of the whole flight, one sample per TRACK_STEP_S, from the per-file frame tables."""
-    cat = {k: np.concatenate([n[k] for n in navs]) for k in ("valid",) + TRACK_KEYS}
+    """Navigation of the whole flight, one sample per TRACK_STEP_S, from the per-file frame tables without repeats."""
+    cat = {k: np.concatenate([n[k][~n["repeat"]] for n in navs]) for k in ("valid",) + TRACK_KEYS}
     order = np.argsort(cat["time"], kind="stable")
     step = np.floor(cat["time"][order] / TRACK_STEP_S)
     first = order[np.flatnonzero(np.r_[True, np.diff(step) > 0])]
@@ -735,8 +904,9 @@ def reduced_path(flight, layer_m, block_s=BLOCK_S):
     return f"{REDUCED_DIR}/{flight}/{flight}_airglow_cameras_{block_s:g}s_z{layer_m / 1e3:g}km.nc"
 
 
-def processing_attributes(flight, layer_m, files, code, block_s):
-    """Global attributes that record the processing constants, the camera models and the code version."""
+def processing_attributes(flight, layer_m, files, code, block_s, repeats):
+    """Global attributes that record the processing constants, the camera models, the repeated frames and the code
+    version."""
     return {
         "title": f"HALO OH airglow imager, {flight}: motion-compensated {block_s:g} s co-adds of the relative brightness "
                  "perturbation",
@@ -751,6 +921,30 @@ def processing_attributes(flight, layer_m, files, code, block_s):
                                    "(R_z(h) has the rows (cos h, sin h, 0), (-sin h, cos h, 0), (0, 0, 1))",
         "block_s": block_s, "layer_height_m": layer_m, "layer_surface": "constant height above the WGS84 ellipsoid",
         "offset_counts": json.dumps(OFFSET_COUNTS), "exposure_s": EXPOSURE_S,
+        "low_gain_offset_counts": json.dumps(LOW_GAIN_OFFSET_COUNTS), "low_gain_ratio": LOW_GAIN_RATIO,
+        "gain_definition": f"per camera, the frames between recording gaps of more than {GAIN_GAP_S:g} s are low gain "
+                           f"when the median of their {GAIN_PERCENTILE:g} % percentiles (every {GAIN_FRAME_STEP}th "
+                           "frame) lies below offset_counts; low gain uses low_gain_offset_counts and "
+                           "min_signal_counts / low_gain_ratio; backgrounds and co-adds from frames of one mode (the "
+                           "majority of a block's frames); no low-gain turn blocks",
+        "mask_background_definition": "bad_pixel and turn_flat from medians of the high-gain frames with the Sun below "
+                                      f"{MASK_SUN_MAX_DEG:g} deg (per file, gain mode and heading segment, as the "
+                                      f"backgrounds) when the camera has at least {MIN_NIGHT_BACKGROUNDS} of them, "
+                                      "else from all its high-gain backgrounds",
+        "low_gain_offset_definition": "line fit of low-gain counts against high-gain signal over the usable gain "
+                                      "switches of WG10, WG11 and WG14 (5 for the left, 6 for the zenith and the "
+                                      "right camera), each from the mean images of the frames within 20 s before and "
+                                      "after the switch, averaged over the pixels valid in every switch; "
+                                      "low_gain_ratio is the high- to low-gain signal ratio of that fit (left 11.1, "
+                                      "zenith 10.5, right 10.4), rounded",
+        "bad_pixel_low_gain_definition": "bad_pixel plus the pixels the same test finds on the low-gain backgrounds "
+                                         "with a mean Sun elevation below "
+                                         f"{LOW_GAIN_MASK_SUN_MAX_DEG:g} deg, when there are at least "
+                                         f"{MIN_LOW_GAIN_BAD_BACKGROUNDS} of them",
+        "repeated_frames": repeats,
+        "repeated_frames_definition": "frames with position and attitude that an earlier raw file already holds "
+                                      "(same camera serial, raw time stamp and navigation values); only the first "
+                                      "copy in file order is used",
         "offset_definition": "counts at zero sky signal for 0.5 s exposure, from the regression of side-camera on "
                              "zenith-camera counts in their common field (flights WG02, WG03, WG08, WG10)",
         "saturation_counts": SATURATION_COUNTS, "saturation_grow_px": SATURATION_GROW_PX,
@@ -763,9 +957,12 @@ def processing_attributes(flight, layer_m, files, code, block_s):
         "hot_filter_px": HOT_FILTER_PX, "hot_sigma": HOT_SIGMA, "noise_factor": NOISE_FACTOR,
         "bad_file_fraction": BAD_FILE_FRACTION, "valid_tolerance": VALID_TOL,
         "altitude_note": "the files' altitude (above mean sea level) is used as height above the ellipsoid",
-        "perturbation_definition": "100 * ((counts - offset) / (background - offset) - 1); background = temporal median "
-                                   "of the selected frames of one heading segment of a file, linear in time between "
-                                   "the mean times of the entries within heading_tol_deg of the frame heading",
+        "perturbation_definition": "100 * ((counts - offset) / (background - offset) - 1), offset = offset_counts in "
+                                   "high gain and low_gain_offset_counts in low gain; background = temporal median of "
+                                   "the selected frames of one gain mode in one heading segment of a file, linear in "
+                                   "time between the mean times of the entries within heading_tol_deg of the frame "
+                                   "heading, in level blocks scaled by the attitude ratio (attitude_definition); "
+                                   "level-block co-adds are divided by level (level_definition)",
         "turn_definition": "turn block: block centre fails only the roll test (|roll| >= roll_limit_deg); frames: "
                            "all of the block that pass the selection apart from the roll test; not on the map",
         "turn_background_definition": "offset + s F V(z): F = turn_flat, the median over the background entries of "
@@ -774,6 +971,16 @@ def processing_attributes(flight, layer_m, files, code, block_s):
                                       "V(z) = 1 / sqrt(1 - ((R + h_aircraft) / (R + h_layer))^2 sin^2 z) (van Rhijn); "
                                       "s = median of (counts - offset) / (F V) over the frame's unsaturated pixels "
                                       "within zenith_limit_deg; pixels beyond zenith_limit_deg invalid",
+        "attitude_definition": "level blocks: background = offset + (B - offset) * V(z_frame) / V(z_background) per "
+                               "pixel, V the van Rhijn factor of turn_background_definition, z_frame the zenith angle "
+                               "at the frame's roll, pitch and altitude, z_background at the background entries' mean "
+                               "roll, pitch and altitude combined with the weights of the background interpolation",
+        "level_definition": "level blocks: L = running median over the block centres within "
+                            f"{LEVEL_WINDOW_S:g} s of the image medians of 1 + a/100 of one camera, in segments cut at "
+                            f"gaps over {LEVEL_MAX_GAP_S:g} s, turns and gain switches; level = L^w, w = 1 with the Sun "
+                            f"above {LEVEL_SUN_FULL_DEG:g} deg, 0 below {LEVEL_SUN_NONE_DEG:g} deg, linear in between, "
+                            f"and 1 if more than {NEAREST_BLOCK_FRACTION:g} of the frames took the nearest background "
+                            "entry",
         "earth_radius_m": EARTH_RADIUS_M, "zenith_limit_deg": ZENITH_LIMIT_DEG,
         "turn_trend_definition": "turn blocks: the co-add minus its least-squares surface (variable trend) in the "
                                  "pixel coordinates, with clip_passes passes of clip_sigma clipping; no image with "
@@ -783,14 +990,14 @@ def processing_attributes(flight, layer_m, files, code, block_s):
     }
 
 
-def write_reduced(path, flight, layer_m, files, blocks, entries, bad, track, code, block_s, flats):
-    """Write the reduced file: per block the co-adds, frame counts, navigation, turn flag, mask reasons, trends and layer
-    coordinates; the background entries, bad-pixel masks, turn flat fields and the flight track."""
+def write_reduced(path, flight, layer_m, files, blocks, entries, bad, track, code, block_s, flats, repeats):
+    """Write the reduced file: per block the co-adds, frame counts, navigation, turn flag, gain, mask reasons, trends
+    and layer coordinates; the background entries, bad-pixel masks per gain, turn flat fields and the flight track."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     blocks = sorted(blocks, key=lambda r: r["nav"]["time"])
     nb, ne = len(blocks), len(entries)
     with netCDF4.Dataset(path + ".tmp", "w") as nc:
-        nc.setncatts(processing_attributes(flight, layer_m, files, code, block_s))
+        nc.setncatts(processing_attributes(flight, layer_m, files, code, block_s, repeats))
         for name, size in (("block", nb), ("camera", 3), ("y", CAMERA_NY), ("x", CAMERA_NX), ("background", ne),
                            ("track", track["time"].size)):
             nc.createDimension(name, size)
@@ -813,6 +1020,25 @@ def write_reduced(path, flight, layer_m, files, blocks, entries, bad, track, cod
                     cnt[k, c] = np.zeros((CAMERA_NY, CAMERA_NX), np.uint8)
         frames = nc.createVariable("frames_used", "i2", ("block", "camera"))
         frames[:] = [[blocks[k]["frames"].get(cam, 0) for cam in CAMERA_ORDER] for k in range(nb)]
+        for key, source, default, attrs in (
+                ("level", "level", 1.0, {"long_name": "level the co-add was divided by: 1 + a/100 = "
+                                                      "(1 + perturbation/100) * level",
+                                         "comment": "level_definition; 1 where nothing was applied"}),
+                ("attitude_ratio", "ratio", 1.0, {"long_name": "median over the frames of the median attitude ratio "
+                                                               "applied to their backgrounds (attitude_definition)",
+                                                  "comment": "without it 1 + a/100 is about (1 + perturbation/100) * "
+                                                             "level * attitude_ratio (image mean, not per pixel)"}),
+                ("background_nearest", "nearest", 0.0, {"long_name": "fraction of the frames that took the nearest "
+                                                                     "background entry instead of an interpolated "
+                                                                     "pair"})):
+            v = nc.createVariable(key, "f4", ("block", "camera"))
+            v[:] = [[blocks[k].get(source, {}).get(cam, default) for cam in CAMERA_ORDER] for k in range(nb)]
+            v.setncatts(attrs)
+        gain = nc.createVariable("gain_mode", "u1", ("block", "camera"))
+        gain[:] = [[blocks[k]["gain"].get(cam, HIGH) for cam in CAMERA_ORDER] for k in range(nb)]
+        gain.setncatts({"long_name": "gain mode of the frames of the co-add (high where frames_used is 0)",
+                        "flag_values": np.arange(len(GAIN_MODES), dtype=np.uint8),
+                        "flag_meanings": " ".join(GAIN_MODES)})
         nc.createDimension("coefficient", len(trend_basis()))
         turn = nc.createVariable("turn", "u1", ("block",))
         turn[:] = [int(r["turn"]) for r in blocks]
@@ -866,13 +1092,22 @@ def write_reduced(path, flight, layer_m, files, blocks, entries, bad, track, cod
             bgv[e] = np.where(grown_saturation(entry["median"]), np.nan, entry["median"])
         nc.createVariable("background_camera", "i1", ("background",))[:] = [CAMERA_ORDER.index(e["camera"])
                                                                               for e in entries]
+        bgg = nc.createVariable("background_gain", "u1", ("background",))
+        bgg[:] = [e["gain"] for e in entries]
+        bgg.setncatts({"long_name": "gain mode of the frames of the background",
+                       "flag_values": np.arange(len(GAIN_MODES), dtype=np.uint8),
+                       "flag_meanings": " ".join(GAIN_MODES)})
         for key, kind, unit in (("time", "f8", units["time"]), ("heading", "f4", "degree"), ("frames", "i2", "1"),
-                                ("roll", "f4", "degree"), ("pitch", "f4", "degree"), ("altitude", "f4", "m")):
+                                ("roll", "f4", "degree"), ("pitch", "f4", "degree"), ("altitude", "f4", "m"),
+                                ("sun", "f4", "degree")):
             v = nc.createVariable(f"background_{key}", kind, ("background",))
             v[:] = [e[key] for e in entries]
             v.units = unit
         nc.createVariable("bad_pixel", "u1", ("camera", "y", "x"), zlib=True)[:] = np.stack(
-            [bad[c] for c in CAMERA_ORDER]).astype(np.uint8)
+            [bad[c][HIGH] for c in CAMERA_ORDER]).astype(np.uint8)
+        low = nc.createVariable("bad_pixel_low_gain", "u1", ("camera", "y", "x"), zlib=True)
+        low[:] = np.stack([bad[c][LOW] for c in CAMERA_ORDER]).astype(np.uint8)
+        low.long_name = "bad pixels of the low-gain frames (bad_pixel_low_gain_definition)"
         flat = nc.createVariable("turn_flat", "f4", ("camera", "y", "x"), zlib=True, fill_value=np.float32(np.nan))
         flat[:] = np.stack([flats[c] for c in CAMERA_ORDER])
         flat.long_name = "flat field of the turn backgrounds (turn_background_definition), 1 = image median"
@@ -891,23 +1126,35 @@ def reduce_flight(flight, layer_m, block_s=BLOCK_S):
     files = flight_files(flight)
     with multiprocessing.Pool(NPROC) as pool:
         navs = pool.map(read_navigation, files)
+        repeats = mark_repeats(navs)
         sel = sum(int(n["selected"].sum()) for n in navs)
         total = sum(n["time"].size for n in navs)
-        print(f"[i] {flight}: {len(files)} files, {total} frames, {sel} selected "
-              f"({wallclock.time() - start:.0f} s)", flush=True)
-        results, dark = zip(*pool.map(background_task, list(zip(files, navs))))
+        low = sum(int((n["gain"] == LOW).sum()) for n in navs)
+        print(f"[i] {flight}: {len(files)} files, {total} frames ({low} low gain, {repeats} repeated in a later file), "
+              f"{sel} selected ({wallclock.time() - start:.0f} s)", flush=True)
+        results, night_results, dark = zip(*pool.map(background_task, list(zip(files, navs))))
         entries = sorted((e for r in results for e in r), key=lambda e: e["time"])
+        nights = [e for r in night_results for e in r if e["gain"] == HIGH]
         print(f"[i] pass 1 (backgrounds) done ({wallclock.time() - start:.0f} s); selected frames rejected as dark: "
               + ", ".join(f"{cam} {sum(d[cam] for d in dark)}" for cam in CAMERA_ORDER), flush=True)
         series, bad, flats = {}, {}, {}
         for cam in CAMERA_ORDER:
             have = [e for e in entries if e["camera"] == cam]
-            bad[cam] = bad_pixels(have)
+            high = [e for e in have if e["gain"] == HIGH]
+            night = [e for e in nights if e["camera"] == cam]
+            masked = night if len(night) >= MIN_NIGHT_BACKGROUNDS else high
+            low = [e for e in have if e["gain"] == LOW and e["sun"] < LOW_GAIN_MASK_SUN_MAX_DEG]
+            bad_high = bad_pixels(masked)
+            bad[cam] = (bad_high, bad_high | bad_pixels(low) if len(low) >= MIN_LOW_GAIN_BAD_BACKGROUNDS else bad_high)
             series[cam] = (np.array([e["time"] for e in have]), np.array([e["heading"] for e in have]),
                            np.array([np.where(grown_saturation(e["median"]), np.nan, e["median"]) for e in have],
-                                    dtype=np.float32).reshape(-1, CAMERA_NY, CAMERA_NX))
-            flats[cam] = flat_field(have, cam, layer_m)
-            print(f"[i] {cam}: {len(have)} background entries, {int(bad[cam].sum())} bad pixels", flush=True)
+                                    dtype=np.float32).reshape(-1, CAMERA_NY, CAMERA_NX),
+                           np.array([e["gain"] for e in have], dtype=np.int8),
+                           np.array([[e["roll"], e["pitch"], e["altitude"]] for e in have]).reshape(-1, 3))
+            flats[cam] = flat_field(masked, cam, layer_m)
+            print(f"[i] {cam}: {len(have)} background entries ({len(have) - len(high)} low gain), masks from "
+                  f"{len(masked)} high-gain and {len(low)} low-gain ones, {int(bad[cam][HIGH].sum())} bad pixels, "
+                  f"{int(bad[cam][LOW].sum())} in low gain", flush=True)
         tasks = [(path, nav, {cam: neighbour_backgrounds(series[cam], nav["time"][0], nav["time"][-1])
                               for cam in CAMERA_ORDER}, bad, layer_m, block_s, flats) for path, nav in zip(files, navs)
                  if nav["usable"].any()]
@@ -916,10 +1163,13 @@ def reduce_flight(flight, layer_m, block_s=BLOCK_S):
             blocks.extend(res)
             print(f"[ok] file {k + 1}/{len(tasks)}: {len(res)} blocks, {sum(r['turn'] for r in res)} of them in turns "
                   f"({wallclock.time() - start:.0f} s)", flush=True)
+    apply_levels(blocks)
     path = reduced_path(flight, layer_m, block_s)
-    write_reduced(path, flight, layer_m, files, blocks, entries, bad, flight_track(navs), code, block_s, flats)
-    print(f"[ok] {path}: {len(blocks)} blocks, {sum(r['turn'] for r in blocks)} of them in turns "
-          f"({wallclock.time() - start:.0f} s)", flush=True)
+    write_reduced(path, flight, layer_m, files, blocks, entries, bad, flight_track(navs), code, block_s, flats,
+                  repeats)
+    print(f"[ok] {path}: {len(blocks)} blocks, {sum(r['turn'] for r in blocks)} of them in turns, "
+          f"{sum(LOW in r['gain'].values() for r in blocks)} with low-gain images ({wallclock.time() - start:.0f} s)",
+          flush=True)
     return path
 
 
@@ -938,6 +1188,7 @@ def load_reduced(path):
         R.turn = (nc["turn"][:].astype(bool) if "turn" in nc.variables
                   else np.zeros(R.nav["time"].size, dtype=bool))
         R.reason = nc["mask_reason"][:] if "mask_reason" in nc.variables else None
+        R.gain = nc["gain_mode"][:] if "gain_mode" in nc.variables else np.full(R.frames.shape, HIGH, dtype=np.uint8)
     return R
 
 
@@ -1014,16 +1265,37 @@ def camera_cells(image, count, cam, nav, grid, layer_m):
     return (slice(j0, j1), slice(i0, i1)), sample(image, valid, x, y), sample(count.astype(np.float32), valid, x, y)
 
 
-def empty_patch():
-    """Mosaic patch that covers no cell."""
-    return np.empty(0, np.int64), np.empty(0, np.float32)
+def empty_patch(feather=False):
+    """Mosaic patch that covers no cell (with an empty weight array when feather)."""
+    return (np.empty(0, np.int64), np.empty(0, np.float32)) + ((np.empty(0, np.float32),) if feather else ())
+
+
+def feather_weights(layer_m):
+    """Per camera image of the feather weight: 0 at the rear image edge, rising linearly to 1 at FEATHER_KM along the
+    track from it, in the level-flight geometry of NOMINAL_NAV."""
+    origin = ecef_from_geodetic(NOMINAL_NAV["latitude"], NOMINAL_NAV["longitude"], NOMINAL_NAV["altitude"])
+    matrix = body_from_ecef(NOMINAL_NAV)
+    gx, gy = pixel_grid()
+    out = {}
+    for cam in CAMERA_ORDER:
+        lat = geodetic_from_ecef(pixel_view(cam, gx, gy, origin, matrix, layer_m))[0]
+        along = np.radians(lat - NOMINAL_NAV["latitude"]) * EARTH_RADIUS_M / 1e3
+        forward = image_direction(cam, [1.0, 0.0, 0.0])
+        if abs(forward[0]) > abs(forward[1]):
+            rear = along[:, :1] if forward[0] > 0 else along[:, -1:]
+        else:
+            rear = along[:1, :] if forward[1] > 0 else along[-1:, :]
+        out[cam] = np.nan_to_num(np.clip((along - rear) / FEATHER_KM, 0.0, 1.0), nan=1.0).astype(np.float32)
+    return out
 
 
 def patch_task(task):
     """Pool worker: flat mosaic indices covered by one block and the frame-count-weighted mean perturbation of its
     cameras there."""
-    images, counts, nav, grid, layer_m = task
-    idx, num, den = [], [], []
+    images, counts, nav, grid, layer_m, *rest = task
+    feather = bool(rest and rest[0])
+    weights = feather_weights(layer_m) if feather else None
+    idx, num, den, wsum = [], [], [], []
     for c, cam in enumerate(CAMERA_ORDER):
         cells = camera_cells(images[c], counts[c], cam, nav, grid, layer_m)
         if cells is None:
@@ -1031,14 +1303,22 @@ def patch_task(task):
         (sj, si), value, n = cells
         jj, ii = np.meshgrid(np.arange(sj.start, sj.stop), np.arange(si.start, si.stop), indexing="ij")
         ok = np.isfinite(value) & (n > 0)
+        if feather:
+            w = camera_cells(np.where(np.isfinite(images[c]), weights[cam], np.nan), counts[c], cam, nav, grid,
+                             layer_m)[1]
+            ok &= np.isfinite(w)
+            wsum.append((w * n)[ok])
         idx.append((jj * grid[1].size + ii)[ok])
         num.append((value * n)[ok])
         den.append(n[ok])
     if not idx:
-        return empty_patch()
+        return empty_patch(feather)
     idx = np.concatenate(idx)
     cells, inverse = np.unique(idx, return_inverse=True)
-    value = np.bincount(inverse, np.concatenate(num)) / np.bincount(inverse, np.concatenate(den))
+    norm = np.bincount(inverse, np.concatenate(den))
+    value = np.bincount(inverse, np.concatenate(num)) / norm
+    if feather:
+        return cells, value.astype(np.float32), (np.bincount(inverse, np.concatenate(wsum)) / norm).astype(np.float32)
     return cells, value.astype(np.float32)
 
 
@@ -1203,20 +1483,24 @@ def frame_settings(R, frame=None):
     return R
 
 
-def block_patches(R, last_block):
-    """Mosaic patches of blocks 0..last_block, computed in parallel; turn blocks get none."""
+def block_patches(R, last_block, feather=False):
+    """Mosaic patches of blocks 0..last_block, computed in parallel, with feather weights when feather; turn blocks get
+    none."""
     level = [b for b in range(last_block + 1) if not R.turn[b]]
-    tasks = [(R.image[b], R.count[b], block_nav(R, b), R.grid, R.layer_m) for b in level]
+    tasks = [(R.image[b], R.count[b], block_nav(R, b), R.grid, R.layer_m, feather) for b in level]
     with multiprocessing.Pool(NPROC) as pool:
         patches = dict(zip(level, pool.map(patch_task, tasks, chunksize=4)))
-    return [patches.get(b, empty_patch()) for b in range(last_block + 1)]
+    return [patches.get(b, empty_patch(feather)) for b in range(last_block + 1)]
 
 
 def paint(mosaic, patches, blocks, stamp=None, times=None):
-    """Paint the patches of the given blocks onto the flat mosaic in time order (the latest wins); with stamp, note the
-    block time (times) of every painted cell in it."""
+    """Paint the patches of the given blocks onto the flat mosaic in time order (the latest wins, feather weights blend
+    with what lies under); with stamp, note the block time (times) of every painted cell in it."""
     for b in blocks:
-        cells, values = patches[b]
+        cells, values, *weights = patches[b]
+        if weights:
+            under = mosaic[cells]
+            values = np.where(np.isfinite(under), weights[0] * values + (1.0 - weights[0]) * under, values)
         mosaic[cells] = values
         if stamp is not None:
             stamp[cells] = times[b]
@@ -1252,12 +1536,13 @@ def label_row(ax, text):
     return float(ax.transData.inverted().transform((box.x0, 0.5 * (box.y0 + box.y1)))[1])
 
 
-def geometry_arrows(ax, cam, nav, row):
+def geometry_arrows(ax, cam, nav, row, transform=None):
     """Two labelled arrows in the lower left of a camera image at the block attitude: forward and zenith (zenith camera:
-    port); the label of the lower arrow is centred on image row `row`."""
+    port), turned by the display transform if given; the label of the lower arrow is centred on image row `row`."""
     zenith = body_from_ned(nav["roll"], nav["pitch"], nav["trueheading"]) @ np.array([0.0, 0.0, -1.0])
     vectors = {"fwd": np.array([1.0, 0.0, 0.0]), "zenith": zenith, "port": np.array([0.0, -1.0, 0.0])}
-    dirs = {name: image_direction(cam, vectors[name]) for name in ("fwd", ARROW_TARGETS[cam])}
+    turn = np.eye(2) if transform is None else np.asarray(transform)
+    dirs = {name: turn @ image_direction(cam, vectors[name]) for name in ("fwd", ARROW_TARGETS[cam])}
     tips = np.array(list(dirs.values())) * ARROW_LENGTH_PX
     lower = np.array(list(dirs.values()))[np.argmax(tips[:, 1])]
     anchor = np.array([ARROW_MARGIN_PX - min(tips[:, 0].min(), 0.0), row - (ARROW_LENGTH_PX + ARROW_TEXT_PX) * lower[1]])
@@ -1323,10 +1608,8 @@ def label_size(text):
 def mask_labels(reason, moon=None):
     """Labels (x, y, text) of the masked regions of a co-add that hold their box, at the interior point nearest their
     centroid; an over-exposed region within MOON_NEAR_PX of moon (x, y) is MOON_LABEL, placed nearest the Moon."""
-    gx, gy = pixel_grid()
-    free = np.ones((CAMERA_NY, CAMERA_NX), dtype=bool)
-    for x0, x1, y0, y1 in MASK_LABEL_KEEP_OUT:
-        free &= ~((gx >= x0 * CAMERA_NX) & (gx < x1 * CAMERA_NX) & (gy >= y0 * CAMERA_NY) & (gy < y1 * CAMERA_NY))
+    gx, gy = np.meshgrid(np.arange(reason.shape[1], dtype=float), np.arange(reason.shape[0], dtype=float))
+    free = ~kept_out(gx, gy, MASK_LABEL_KEEP_OUT, reason.shape)
     out = []
     for code, text in REASON_LABELS.items():
         regions, n = label(reason == code, structure=np.ones((3, 3)))
@@ -1350,23 +1633,218 @@ def mask_labels(reason, moon=None):
     return out
 
 
-def camera_figure():
-    """Figure of the camera layout: the colourbar axes on top, the three camera axes (lettered a to c) and the map
-    axes (d) below them."""
-    fig = plt.figure(figsize=plt_helper.macro_block_figsize(*FIG_SIZE_IN, FIG_DPI), layout="constrained")
+def kept_out(x, y, boxes, shape=(CAMERA_NY, CAMERA_NX)):
+    """Whether image positions (x column, y row) of an image of the given shape lie in one of the boxes (x0, x1, y0, y1)
+    given as image fractions."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    out = np.zeros(np.broadcast(x, y).shape, dtype=bool)
+    for x0, x1, y0, y1 in boxes:
+        out |= (x >= x0 * shape[1]) & (x < x1 * shape[1]) & (y >= y0 * shape[0]) & (y < y1 * shape[0])
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def display_transform(cam):
+    """Signed permutation (2 x 2) of image offsets (column, row) that shows camera `cam` as seen from above the layer:
+    the aircraft's forward axis up and its starboard side right (image directions at level attitude, image centre)."""
+    forward, starboard = image_direction(cam, (1.0, 0.0, 0.0)), image_direction(cam, (0.0, 1.0, 0.0))
+    return max(SIGNED_PERMUTATIONS, key=lambda m: (starboard @ np.asarray(m).T)[0] - (forward @ np.asarray(m).T)[1])
+
+
+def oriented_shape(transform, shape=(CAMERA_NY, CAMERA_NX)):
+    """Shape of an image of the given shape after the display transform."""
+    return tuple(shape) if transform[0][1] == 0 else tuple(shape)[::-1]
+
+
+def orient_image(image, transform):
+    """Stored image (ny, nx) after the display transform (90 deg turns and mirror images only)."""
+    if transform[0][1] == 0:
+        return image[::transform[1][1], ::transform[0][0]]
+    return image.T[::transform[1][0], ::transform[0][1]]
+
+
+def orient_point(point, transform, shape=(CAMERA_NY, CAMERA_NX)):
+    """Image position (x, y) of a stored image of the given shape after the display transform; None stays None."""
+    if point is None:
+        return None
+    ny, nx = oriented_shape(transform, shape)
+    d = np.asarray(transform) @ np.array([point[0] - (shape[1] - 1) / 2.0, point[1] - (shape[0] - 1) / 2.0])
+    return float(d[0] + (nx - 1) / 2.0), float(d[1] + (ny - 1) / 2.0)
+
+
+def layer_offsets(cam, nav, layer_m, transform, x, y):
+    """Distance [km] across (starboard positive) and along (forward positive) the track, on the layer from the point
+    above the aircraft (local tangent plane; NaN off the layer), of displayed pixels (x, y) of camera `cam`."""
+    turn = np.asarray(transform, dtype=float)
+    ny, nx = oriented_shape(transform)
+    origin = ecef_from_geodetic(nav["latitude"], nav["longitude"], nav["altitude"])
+    above = ecef_from_geodetic(nav["latitude"], nav["longitude"], layer_m)
+    sx, sy = turn.T @ np.stack([np.asarray(x, dtype=float) - (nx - 1) / 2.0,
+                                np.asarray(y, dtype=float) - (ny - 1) / 2.0])
+    points = pixel_view(cam, sx + (CAMERA_NX - 1) / 2.0, sy + (CAMERA_NY - 1) / 2.0, origin, body_from_ecef(nav),
+                        layer_m)
+    north, east = ((points - above) @ ned_from_ecef(nav["latitude"], nav["longitude"]).T)[:, :2].T
+    h = np.radians(nav["trueheading"])
+    return (east * np.cos(h) - north * np.sin(h)) / 1e3, (east * np.sin(h) + north * np.cos(h)) / 1e3
+
+
+@functools.lru_cache(maxsize=None)
+def track_line(cam):
+    """Displayed column of camera `cam` for the along-track axis (the centre column if the camera sees the point above
+    the aircraft, else its edge nearer to it) and the displayed row of the line y = 0 there, at level attitude."""
+    turn = display_transform(cam)
+    ny, nx = oriented_shape(turn)
+    across = layer_offsets(cam, NOMINAL_NAV, LAYER_HEIGHT_M, turn, np.arange(nx), np.full(nx, (ny - 1) / 2.0))[0]
+    finite = across[np.isfinite(across)]
+    column = ((nx - 1) / 2.0 if finite.min() < 0.0 < finite.max()
+              else 0.0 if abs(across[0]) < abs(across[-1]) else nx - 1.0)
+    rows = np.arange(ny, dtype=float)
+    along = layer_offsets(cam, NOMINAL_NAV, LAYER_HEIGHT_M, turn, np.full(ny, column), rows)[1]
+    return column, float(crossings(rows, along, 0.0)[0])
+
+
+def crossings(pix, coord, value):
+    """Pixel positions where a coordinate profile crosses value (linear between neighbouring finite samples)."""
+    d = coord - value
+    k = np.flatnonzero(np.isfinite(d[:-1]) & np.isfinite(d[1:]) & ((d[:-1] < 0.0) != (d[1:] < 0.0)))
+    return pix[k] + d[k] / (d[k] - d[k + 1]) * (pix[k + 1] - pix[k])
+
+
+def tick_values(pix, coord):
+    """Pixel positions and values of the major ticks and positions of the minor ticks where a coordinate profile [km]
+    crosses round values; no tick within KM_TICK_GAP_PX of one kept before it."""
+    finite = coord[np.isfinite(coord)]
+    if finite.size < 2:
+        return [], [], []
+    major, minor = next(((a, b) for a, b in KM_TICK_STEPS if np.ptp(finite) / a <= KM_TICK_MAX_INTERVALS),
+                        KM_TICK_STEPS[-1])
+    candidates = []
+    for value in np.arange(np.ceil(finite.min() / minor) * minor, finite.max() + 1e-9, minor):
+        is_major = abs(value / major - round(value / major)) < 1e-6
+        candidates += [(float(p), float(value), is_major) for p in crossings(pix, coord, value)]
+    kept = []
+    for c in sorted(candidates, key=lambda c: (not c[2], abs(c[1]))):
+        if all(abs(c[0] - k[0]) >= KM_TICK_GAP_PX for k in kept):
+            kept.append(c)
+    majors = sorted((p, v) for p, v, m in kept if m)
+    return [p for p, _ in majors], [v for _, v in majors], sorted(p for p, _, m in kept if not m)
+
+
+def km_text(value):
+    """Tick label of a distance [km] with a typographic minus."""
+    return f"{value + 0.0:g}".replace("-", "\N{MINUS SIGN}")
+
+
+def distance_ticks(axes, nav, layer_m, transforms, shown):
+    """Black inward distance ticks of the oriented camera row: along track on the vertical edges of all panels (labelled
+    left of panel a), across track on the bottom and top edges of the panels with an image (labelled inside)."""
+    lines = [track_line(cam) for cam in CAMERA_ORDER]
+    ny_a = oriented_shape(transforms[0])[0]
+    rows = np.arange(ny_a, dtype=float)
+    along = layer_offsets(CAMERA_ORDER[0], nav, layer_m, transforms[0], np.full(ny_a, lines[0][0]), rows)[1]
+    y_major, y_values, y_minor = tick_values(rows, along)
+    for k, (ax, cam, turn, (_, zero), image) in enumerate(zip(axes, CAMERA_ORDER, transforms, lines, shown)):
+        ny, nx = oriented_shape(turn)
+        limits = ax.get_xlim(), ax.get_ylim()
+        across = layer_offsets(cam, nav, layer_m, turn, np.arange(nx), np.full(nx, zero))[0]
+        x_major, x_values, x_minor = tick_values(np.arange(nx, dtype=float), across) if image else ([], [], [])
+        ax.set_xticks(x_major, [km_text(v) for v in x_values])
+        ax.set_xticks(x_minor, minor=True)
+        shift = zero - lines[0][1]
+        inside = [(p + shift, v) for p, v in zip(y_major, y_values) if -0.5 <= p + shift <= ny - 0.5]
+        ax.set_yticks([p for p, _ in inside], [km_text(v) for _, v in inside])
+        ax.set_yticks([p + shift for p in y_minor if -0.5 <= p + shift <= ny - 0.5], minor=True)
+        ax.set_xlim(limits[0])
+        ax.set_ylim(limits[1])
+        ax.tick_params(which="both", direction="in", color="black", top=True, bottom=True, left=True, right=True,
+                       labeltop=False, labelright=False, labelleft=k == 0, labelbottom=True)
+        ax.tick_params(axis="x", labelsize=KM_LABEL_FONTSIZE,
+                       pad=-(KM_LABEL_FONTSIZE + plt.rcParams["xtick.major.size"] + KM_LABEL_PAD_PT))
+    axes[0].set_ylabel(ALONG_LABEL)
+
+
+def text_box(text, renderer):
+    """Display extent of a text with its box, if it has one."""
+    patch = text.get_bbox_patch()
+    return (patch or text).get_window_extent(renderer)
+
+
+def thin_distance_labels(ax):
+    """Blank the across-track labels of a drawn camera axes that overlap a label placed in axes fractions or one nearer
+    to zero, name the unit at the rightmost label that has room for it, and outline the labels in white."""
+    renderer = ax.figure.canvas.get_renderer()
+    gap = KM_LABEL_GAP_PT * ax.figure.dpi / 72.0
+    fixed = [text_box(t, renderer).padded(gap) for t in ax.texts
+             if getattr(t, "xycoords", None) == "axes fraction" or t.get_transform() == ax.transAxes]
+    positions, labels = ax.get_xticks(), ax.get_xticklabels()
+    texts = [t.get_text() for t in labels]
+    kept = []
+    for k in sorted(range(len(texts)), key=lambda k: abs(float(texts[k].replace("\N{MINUS SIGN}", "-")))):
+        box = labels[k].get_window_extent(renderer).padded(gap)
+        if not any(box.overlaps(f) for f in fixed + [labels[j].get_window_extent(renderer) for j in kept]):
+            kept.append(k)
+    for k in sorted(kept, key=lambda k: -positions[k]):
+        labels[k].set_text(f"{texts[k]} km")
+        box = labels[k].get_window_extent(renderer).padded(gap)
+        if not any(box.overlaps(f) for f in fixed + [labels[j].get_window_extent(renderer) for j in kept if j != k]):
+            texts[k] = labels[k].get_text()
+            break
+        labels[k].set_text(texts[k])
+    ax.set_xticks(positions, [texts[k] if k in kept else "" for k in range(len(texts))])
+    for t in ax.get_xticklabels():
+        t.set_path_effects(halo(KM_LABEL_HALO, "white"))
+
+
+def place_camera_row(fig, axes, transforms):
+    """Put the oriented camera axes at one pixel scale between the left and right edge of the map axes, aligned on
+    their lines y = 0, the lowest edge on the bottom of the row's cell, panel a's y label in line with the map's."""
+    holder = next(a for a in fig.axes if a.get_label() == ROW_HOLDER)
+    ax_map = next(a for a in fig.axes if a.get_label() == MAP_LABEL)
+    width, height = fig.get_size_inches()
+    frame, cell = ax_map.get_position(), holder.get_position()
+    shapes = [oriented_shape(t) for t in transforms]
+    zeros = [track_line(cam)[1] for cam in CAMERA_ORDER]
+    gap = ROW_GAP_IN / width
+    scale = (frame.width - (len(axes) - 1) * gap) / sum(nx for _, nx in shapes)
+    scale_y = scale * width / height
+    base = cell.y0 + max(ny - 0.5 - z for (ny, _), z in zip(shapes, zeros)) * scale_y
+    x = frame.x0
+    for ax, (ny, nx), z in zip(axes, shapes, zeros):
+        ax.set_position([x, base - (ny - 0.5 - z) * scale_y, nx * scale, ny * scale_y])
+        x += nx * scale + gap
+    renderer = fig.canvas.get_renderer()
+    target = ax_map.yaxis.label.get_window_extent(renderer)
+    box = axes[0].get_window_extent(renderer)
+    axes[0].yaxis.set_label_coords(0.0, 0.5)
+    label = axes[0].yaxis.label.get_window_extent(renderer)
+    axes[0].yaxis.set_label_coords((target.x0 + target.x1 - label.x0 - label.x1) / (2.0 * box.width), 0.5)
+
+
+def camera_figure(oriented=False):
+    """Figure of the camera layout: the colourbar axes on top, the three camera axes (lettered a to c; oriented: placed
+    by place_camera_row at the end) and the map axes (d) below them."""
+    size, ratios = (ORIENTED_FIG_SIZE_IN, ORIENTED_HEIGHT_RATIOS) if oriented else (FIG_SIZE_IN, HEIGHT_RATIOS)
+    fig = plt.figure(figsize=plt_helper.macro_block_figsize(*size, FIG_DPI), layout="constrained")
     fig.get_layout_engine().set(**LAYOUT_PADS)
-    gs = fig.add_gridspec(3, 3, height_ratios=HEIGHT_RATIOS)
+    gs = fig.add_gridspec(3, 3, height_ratios=ratios)
     cax = fig.add_subplot(gs[0, :].subgridspec(1, 3, width_ratios=CBAR_COLUMNS)[0, 1])
-    axes = [fig.add_subplot(gs[1, c]) for c in range(3)]
-    ax_map = fig.add_subplot(gs[2, :])
+    if oriented:
+        holder = fig.add_subplot(gs[1, :], label=ROW_HOLDER)
+        holder.axis("off")
+        axes = [fig.add_axes((0.0, 0.0, 0.1, 0.1), label=cam) for cam in CAMERA_ORDER]
+        for ax in axes:
+            ax.set_in_layout(False)
+    else:
+        axes = [fig.add_subplot(gs[1, c]) for c in range(3)]
+    ax_map = fig.add_subplot(gs[2, :], label=MAP_LABEL if oriented else "")
     for ax, letter in zip(axes + [ax_map], "abcd"):
         plt_helper.add_panel_label(ax, letter)
     return fig, cax, axes, ax_map
 
 
-def camera_panel(ax, image, cam, cmap, vlim, note=None, corner=None, labels=None, reason=None):
-    """Image of camera `cam` within +-vlim with its label and the optional middle note, lower-right corner label, small
-    labels (x, y, text) and lines between masked regions of different reasons (reason map); returns the image."""
+def camera_panel(ax, image, cam, cmap, vlim, note=None, corner=None, labels=None, reason=None, suffix=""):
+    """Image of camera `cam` within +-vlim with its label (plus suffix) and the optional middle note, lower-right corner
+    label, small labels (x, y, text) and lines between masked regions of different reasons; returns the image."""
     im = ax.imshow(image, cmap=cmap, vmin=-vlim, vmax=vlim, interpolation="nearest", origin="upper", aspect="auto")
     if reason is not None and np.isin(tuple(REASON_LABELS), reason).sum() > 1:
         limits = ax.get_xlim(), ax.get_ylim()
@@ -1381,7 +1859,7 @@ def camera_panel(ax, image, cam, cmap, vlim, note=None, corner=None, labels=None
     ax.set_xticks([])
     ax.set_yticks([])
     ax.minorticks_off()
-    add_inset_label(ax, f"{cam} camera", zorder=LABEL_ZORDER)
+    add_inset_label(ax, f"{cam} camera{suffix}", zorder=LABEL_ZORDER)
     if corner is not None:
         add_inset_label(ax, corner, zorder=LABEL_ZORDER, anchor=(1.0, 0.0))
     if note is not None:
@@ -1390,17 +1868,27 @@ def camera_panel(ax, image, cam, cmap, vlim, note=None, corner=None, labels=None
     return im
 
 
-def finish_camera_figure(fig, cax, axes, im, navs, corner, cbar_label, path):
-    """Top colourbar of the mappable im, the geometry arrows of the cameras whose navigation in navs is not None (lower
-    arrow at the height of the corner label of panel a), then save and close the figure."""
+def finish_camera_figure(fig, cax, axes, im, navs, corner, cbar_label, path, transforms=None):
+    """Top colourbar of the mappable im, the placed camera row with thinned across-track labels (with transforms), the
+    geometry arrows of the cameras whose navigation in navs is not None, then save and close the figure."""
     fig.colorbar(im, cax=cax, orientation="horizontal", extend="both", label=cbar_label)
     cax.xaxis.set_ticks_position("top")
     cax.xaxis.set_label_position("top")
     fig.draw_without_rendering()
+    if transforms is not None:
+        fig.draw_without_rendering()
+        fig.set_layout_engine("none")
+        place_camera_row(fig, axes, transforms)
+        fig.draw_without_rendering()
+        for ax in axes:
+            thin_distance_labels(ax)
     row = label_row(axes[0], corner)
-    for ax, cam, nav in zip(axes, CAMERA_ORDER, navs):
+    rows = [row] * len(axes)
+    if transforms is not None:
+        rows = [oriented_shape(t)[0] - (oriented_shape(transforms[0])[0] - row) for t in transforms]
+    for ax, cam, nav, r, turn in zip(axes, CAMERA_ORDER, navs, rows, transforms or [None] * len(axes)):
         if nav is not None:
-            geometry_arrows(ax, cam, nav, row)
+            geometry_arrows(ax, cam, nav, r, turn)
     fig.savefig(path, dpi=FIG_DPI)
     plt.close(fig)
 
@@ -1491,25 +1979,30 @@ def draw_map(ax, R, n, mosaic, stamp, cmap):
 
 
 def render_frame(R, n, mosaic, stamp, path):
-    """Render and save animation frame n: the co-added images of the left, zenith and right camera above the swath
-    mosaic."""
+    """Render and save animation frame n: the co-added images of the left, zenith and right camera as seen from above
+    the layer (display_transform) above the swath mosaic."""
     b = R.frame_block[n]
     reason = gap_reason(R, R.frame_time[n]) if b < 0 else "too few valid frames"
     corner = block_label(R, b)
     cmap = image_cmap()
-    fig, cax, axes, ax_map = camera_figure()
-    navs = []
+    fig, cax, axes, ax_map = camera_figure(oriented=True)
+    navs, transforms = [], []
     for c, (ax, cam) in enumerate(zip(axes, CAMERA_ORDER)):
+        turn = display_transform(cam)
         shown = b >= 0 and R.frames[b, c] > 0
         image = R.image[b, c] if b >= 0 else np.full((CAMERA_NY, CAMERA_NX), np.nan)
         nav = block_nav(R, b) if shown else None
-        why = R.reason[b, c] if shown and R.reason is not None else None
-        labels = None if why is None else mask_labels(why, moon_pixel(cam, nav))
-        camera_panel(ax, image, cam, cmap, ANOMALY_LIM_PCT, None if shown else f"no valid block\n{reason}",
-                     corner if c == 0 else None, labels, why)
+        why = orient_image(R.reason[b, c], turn) if shown and R.reason is not None else None
+        labels = None if why is None else mask_labels(why, orient_point(moon_pixel(cam, nav), turn))
+        camera_panel(ax, orient_image(image, turn), cam, cmap, ANOMALY_LIM_PCT,
+                     None if shown else f"no valid block\n{reason}", corner if c == 0 else None, labels, why,
+                     ", low gain" if shown and R.gain[b, c] == LOW else "")
         navs.append(nav)
+        transforms.append(turn)
+    if b >= 0 and not R.turn[b]:
+        distance_ticks(axes, block_nav(R, b), R.layer_m, transforms, [nav is not None for nav in navs])
     im = draw_map(ax_map, R, n, mosaic, stamp, cmap)
-    finish_camera_figure(fig, cax, axes, im, navs, corner, CBAR_LABEL, path)
+    finish_camera_figure(fig, cax, axes, im, navs, corner, CBAR_LABEL, path, transforms)
 
 
 def blocks_until(R, t):
@@ -1574,7 +2067,7 @@ def animate(path, full, hhmm=None, map_mode=MAP_MODES[0]):
           f"{tuple(round(v, 1) for v in R.extent)} km", flush=True)
     if not full:
         n = frame_nearest(R.frame_time, hhmm)
-        patches = block_patches(R, int(blocks_until(R, R.frame_time[n]).max()))
+        patches = block_patches(R, int(blocks_until(R, R.frame_time[n]).max()), True)
         stamp = datetime.fromtimestamp(R.frame_time[n], timezone.utc).strftime("%H%M")
         os.makedirs(TEST_DIR, exist_ok=True)
         out = f"{TEST_DIR}/test_{R.flight}_{stamp}{'' if map_mode == MAP_MODES[0] else '_' + map_mode}.png"
@@ -1583,7 +2076,7 @@ def animate(path, full, hhmm=None, map_mode=MAP_MODES[0]):
         return
     plt_helper.clear_pngs(outdir)
     start = wallclock.time()
-    patches = block_patches(R, R.nav["time"].size - 1)
+    patches = block_patches(R, R.nav["time"].size - 1, True)
     print(f"[i] {len(patches)} mosaic patches ({wallclock.time() - start:.0f} s); rendering {R.frame_time.size} "
           f"frames with {NPROC} processes", flush=True)
     render_parallel(functools.partial(render_frames, R, patches, map_mode=map_mode), outdir, R.frame_time.size)
