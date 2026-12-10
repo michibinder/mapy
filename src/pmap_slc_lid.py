@@ -89,7 +89,7 @@ mynorm[xvar] = BoundaryNorm(boundaries=myclev[xvar], ncolors=mycmap[xvar].N, cli
 mylabel[xvar] = r"u' / m$\,$s$^{-1}$"
 
 xvar = "w"
-mycmap[xvar] = cmaps.get_vik_white_cmap()
+mycmap[xvar] = cmaps.get_w_cmap()
 # mycmap[xvar] = plt.get_cmap('RdBu_r')
 # mycmap[xvar] = cmaps.get_wave_cmap()
 # myclev[xvar] = np.linspace(-16,16,100)

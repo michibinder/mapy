@@ -11,6 +11,7 @@ AVALANCHE_REPORT_SCALES = {
     "snow_height": ('#ff6464', '#ffa0a0', '#ffd2d2', '#fffffe', '#ffffb3', '#b0ffbc', '#8cffff', '#03cdff', '#0481ff',
                     '#035bbe', '#784bff', '#cc0ce8'),
 }
+W_CMAP_TRIM = 0.10
 
 def get_terrain_cmap():
     c0 = '#2351b7'
@@ -83,21 +84,27 @@ def get_spectral_white_cmap():
     cmap = LinearSegmentedColormap.from_list('spectral_white', colors, N=n)
     return cmap
     
-def get_centered_cmap(base, center_color='white', width=0.14, plateau=0.04, n=256, name='centered'):
-    """Colormap `base` with a plateau of `center_color` at its middle, blended back into `base` by a smoothstep over `width`."""
+def get_centered_cmap(base, center_color='white', width=0.14, plateau=0.04, n=256, name='centered', trim=0.0):
+    """Colormap `base` without the outer fraction `trim` at each end, with a plateau of `center_color` at its middle,
+    blended back into `base` by a smoothstep over `width`."""
     x = np.linspace(0, 1, n)
-    colors = base(x)
+    colors = base(trim + (1.0 - 2.0 * trim) * x)
     t = np.clip((np.abs(x - 0.5) - plateau / 2) / (width - plateau / 2), 0.0, 1.0)
     weight = 1.0 - t * t * (3.0 - 2.0 * t)
     colors[:, :3] = colors[:, :3] * (1.0 - weight[:, None]) + weight[:, None] * np.array(to_rgb(center_color))
     return LinearSegmentedColormap.from_list(name, colors, N=n)
 
 
-def get_vik_white_cmap(white_width=0.14, plateau=0.04, n=256):
-    """Crameri's 'vik' with a truly white center (the white-plateau style of get_wave_cmap)."""
+def get_vik_white_cmap(white_width=0.14, plateau=0.04, n=256, trim=0.0):
+    """Crameri's 'vik' with a truly white center (the white-plateau style of get_wave_cmap), its ends cut by `trim`."""
     from cmcrameri import cm as crameri_cm
 
-    return get_centered_cmap(crameri_cm.vik, 'white', white_width, plateau, n, 'vik_white')
+    return get_centered_cmap(crameri_cm.vik, 'white', white_width, plateau, n, 'vik_white', trim)
+
+
+def get_w_cmap():
+    """Colormap of the vertical wind: white-centred vik without its darkest blue and red."""
+    return get_vik_white_cmap(trim=W_CMAP_TRIM)
 
 
 def get_greenpurple_cmap():

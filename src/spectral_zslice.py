@@ -47,7 +47,7 @@ YMAX_LINY  = 120                  # fixed panel-d y-limit (shared across time st
 PCT        = (25, 75)             # radial-band percentiles across azimuthal sectors
 OUTDIR     = '/work/bd0620/b309199/mapy/data/figures'
 
-CMAP_W = cmaps.get_vik_white_cmap()
+CMAP_W = cmaps.get_w_cmap()
 CLEV_W, CLEV_W_LABELS = plt_helper.get_colormap_bins_and_labels(max_level=32)   # power-of-2 (log) bins; w std~4 m/s
 
 # ----------------------------------------------------------------------------- load

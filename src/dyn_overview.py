@@ -796,7 +796,7 @@ def render_frame(args):
     single = S.speed_cmap is not None
     two_rows = w_map and not single
     tp_cmap = TKE_CMAP if tke else cmaps.get_wave_cmap()
-    w_cmap = cmaps.get_vik_white_cmap()
+    w_cmap = cmaps.get_w_cmap()
     gw_cmap = w_cmap if S.variant == "w" else tp_cmap
     tp_scale, tp_ticks, tp_format = tke_scale() if tke else tprime_scale(S)
     gw_scale = vertical_wind_scale(S)[0] if S.variant == "w" else tp_scale

@@ -50,7 +50,7 @@ def render_frame(args):
     dsz = open_slices(S.sim)[0]
     terr = surface_height(dsz)
     xname, yname = S.axis_names
-    w_cmap = cmaps.get_vik_white_cmap()
+    w_cmap = cmaps.get_w_cmap()
     t_cmap = cmaps.get_wave_cmap()
     _, t_ticks, t_format = tprime_scale(S)
     _, w_ticks, w_format = vertical_wind_scale(S)
