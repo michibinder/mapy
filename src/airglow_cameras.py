@@ -44,28 +44,12 @@ RAW_DIR = f"{BASE}/data/wavecloud/lidar/raw"
 REDUCED_DIR = f"{BASE}/data/waveguide_airglow"
 OUTBASE = f"{MAPY}/data/airglow-animations"
 TEST_DIR = f"{BASE}/claude/tmp/wavecloud_ircam/reduce"
-TOPO_DIR = f"{MAPY}/data/pmap-topos"
 NATURAL_EARTH = Path.home() / ".local/share/cartopy/shapefiles/natural_earth"
 COAST_FILE = str(NATURAL_EARTH / "physical/ne_10m_coastline.shp")
 BORDER_FILE = str(NATURAL_EARTH / "cultural/ne_10m_admin_0_boundary_lines_land.shp")
-FLIGHTS = {
-    "WG02": {"date": "2026-11-15", "doy": 319, "map": "track"},
-    "WG03": {"date": "2026-11-17", "doy": 321, "map": "track"},
-    "WG04": {"date": "2026-11-18", "doy": 322, "map": "track"},
-    "WG05": {"date": "2026-11-19", "doy": 323, "map": "track"},
-    "WG06": {"date": "2026-11-22", "doy": 326, "map": "track"},
-    "WG07": {"date": "2026-11-26", "doy": 330, "map": "icenatl"},
-    "WG08": {"date": "2026-11-27", "doy": 331, "map": "track"},
-    "WG09": {"date": "2026-11-30", "doy": 334, "map": "track"},
-    "WG10": {"date": "2026-12-01", "doy": 335, "map": "track"},
-    "WG11": {"date": "2026-12-04", "doy": 338, "map": "kiruna"},
-    "WG12": {"date": "2026-12-06", "doy": 340, "map": "track"},
-}
-MAP_FRAMES = {
-    "icenatl": {"topo": "icenatl_0800m_2760x1456_meanorog.nc"},
-    "kiruna": {"topo": "kiruna_0800m_2268x1332_meanorog.nc"},
-    "track": {"margin_km": 350.0, "parallel_offset_deg": 4.0, "aspect": 1.9},
-}
+MAP_MARGIN_KM = 350.0
+MAP_PARALLEL_OFFSET_DEG = 4.0
+MAP_ASPECT = 1.9
 CAMERA_ORDER = ("left", "zenith", "right")
 OFFSET_COUNTS = {"left": 6080.0, "zenith": 5550.0, "right": 6450.0}
 NAV_KEYS = ("time", "serial", "exposure_time", "latitude", "longitude", "altitude", "roll", "pitch", "trueheading")
@@ -415,8 +399,25 @@ def centre_selected(nav):
 
 def flight_files(flight):
     """Camera files of a flight in time order."""
-    year = FLIGHTS[flight]["date"][:4]
-    return sorted(glob.glob(f"{RAW_DIR}/{flight}/ircam/IR-{year}{FLIGHTS[flight]['doy']:03d}-*.nc"))
+    return sorted(glob.glob(f"{RAW_DIR}/{flight}/ircam/IR-*.nc"))
+
+
+def flights():
+    """Sorted names of the flights that have raw camera files or a reduced file."""
+    raw = glob.glob(f"{RAW_DIR}/*/ircam/IR-*.nc")
+    reduced = glob.glob(f"{REDUCED_DIR}/*/*_airglow_cameras_*.nc")
+    return sorted({p.split("/")[-3] for p in raw} | {p.split("/")[-2] for p in reduced})
+
+
+def flight_date(flight):
+    """ISO date of a flight: from the year and day of year in the raw file names IR-<yyyy><ddd>-<nnnn>.nc, else the
+    flight_date attribute of its reduced file."""
+    files = flight_files(flight)
+    if files:
+        name = os.path.basename(files[0])
+        return datetime.strptime(name[3:10], "%Y%j").date().isoformat()
+    with netCDF4.Dataset(sorted(glob.glob(f"{REDUCED_DIR}/{flight}/*_airglow_cameras_*.nc"))[0]) as nc:
+        return str(nc.flight_date)
 
 
 def camera_frames(nav, cam, extra=None, flag="selected"):
@@ -739,7 +740,7 @@ def processing_attributes(flight, layer_m, files, code, block_s):
     return {
         "title": f"HALO OH airglow imager, {flight}: motion-compensated {block_s:g} s co-adds of the relative brightness "
                  "perturbation",
-        "flight": flight, "flight_date": FLIGHTS[flight]["date"], "campaign": "WAVEGUIDE",
+        "flight": flight, "flight_date": flight_date(flight), "campaign": "WAVEGUIDE",
         "cameras": " ".join(CAMERA_ORDER), "camera_serials": " ".join(str(OH_CAMERAS[c]["serial"]) for c in CAMERA_ORDER),
         "camera_models": json.dumps({c: OH_CAMERAS[c] for c in CAMERA_ORDER}),
         "camera_model_convention": "pixel (x column, y row, row 0 at the top of the stored image, pixel centres at "
@@ -952,20 +953,17 @@ def topo_frame(path):
 
 
 def map_frame(flight, track):
-    """proj4 and extent [km] of a flight's map (MAP_FRAMES): a model domain, or a Lambert conformal conic map centred
-    on the dark part of the track, that part's box plus a margin widened to the panel aspect."""
-    spec = MAP_FRAMES[FLIGHTS[flight]["map"]]
-    if "topo" in spec:
-        return topo_frame(f"{TOPO_DIR}/{spec['topo']}")
+    """proj4 and extent [km] of a flight's map: a Lambert conformal conic map centred on the dark part of the track,
+    that part's box plus a margin widened to the panel aspect."""
     ok = track["valid"]
     dark = ok & (track["sun"] < SUN_ELEVATION_MAX_DEG) & (track["altitude"] > ALTITUDE_MIN_M)
     lat0 = 0.5 * (track["latitude"][dark].min() + track["latitude"][dark].max())
     lon0 = 0.5 * (track["longitude"][dark].min() + track["longitude"][dark].max())
-    off = spec["parallel_offset_deg"]
+    off = MAP_PARALLEL_OFFSET_DEG
     proj4 = (f"+proj=lcc +lat_0={lat0:.2f} +lon_0={lon0:.2f} +lat_1={lat0 - off:.2f} +lat_2={lat0 + off:.2f} "
              "+x_0=0 +y_0=0 +datum=WGS84 +units=m")
     x, y = Proj(proj4)(track["longitude"][dark], track["latitude"][dark])
-    return proj4, padded_extent(x, y, spec["margin_km"], spec["aspect"])
+    return proj4, padded_extent(x, y, MAP_MARGIN_KM, MAP_ASPECT)
 
 
 def padded_extent(x, y, margin_km, aspect):
@@ -1636,8 +1634,8 @@ def main():
     args = sys.argv[2:]
     opts, unknown = command_options(args, ("notest", "force"), OPTIONS)
     map_mode = opts.get("map", MAP_MODES[0])
-    if flight not in FLIGHTS or unknown or opts.get("stage", "all") not in STAGES or map_mode not in MAP_MODES:
-        raise SystemExit(f"usage: {USAGE}; FLIGHT one of {', '.join(FLIGHTS)}")
+    if flight not in flights() or unknown or opts.get("stage", "all") not in STAGES or map_mode not in MAP_MODES:
+        raise SystemExit(f"usage: {USAGE}; FLIGHT one of {', '.join(flights())}")
     stage = opts.get("stage", "all")
     layer_m = float(opts.get("layer", LAYER_HEIGHT_M / 1e3)) * 1e3
     block_s = float(opts.get("block", BLOCK_S))

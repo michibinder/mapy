@@ -36,11 +36,11 @@ TEST_DIR = f"{ac.BASE}/claude/tmp/airglow_flights"
 LAND_FILE = str(ac.NATURAL_EARTH / "physical/ne_50m_land.shp")
 COAST_FILE = str(ac.NATURAL_EARTH / "physical/ne_50m_coastline.shp")
 AIRPORTS = {"Oberpfaffenhofen": (48.0814, 11.2836), "Kiruna": (67.8220, 20.3364)}
-FLIGHT_COLORS = {
-    "WG02": "#e6194b", "WG03": "#f58231", "WG04": "#ffe119", "WG05": "#bfef45", "WG06": "#3cb44b",
-    "WG07": "#42d4f4", "WG08": "#5a8dff", "WG09": "#c77dff", "WG10": "#ffffff", "WG11": "#ffa8a8",
-    "WG12": "#e0b870", "WG13": "#9a6324", "WG14": "#808000",
-}
+FLIGHT_PALETTE = (
+    "#e6194b", "#f58231", "#ffe119", "#bfef45", "#3cb44b", "#42d4f4", "#5a8dff", "#c77dff", "#ffffff", "#ffa8a8",
+    "#e0b870", "#9a6324", "#808000", "#911eb4", "#1e3fbf", "#800000", "#ff69b4", "#00a000", "#ff4500", "#000000",
+)
+FIRST_FLIGHT_NUMBER = 2
 GPS_MIN_FIX = 3
 TAKEOFF_SPEED_MS = 60.0
 AIRBORNE_HEIGHT_M = 30.0
@@ -130,7 +130,7 @@ def flight_record(flight, gps):
     lat, lon = np.insert(lat, gap + 1, np.nan), np.insert(lon, gap + 1, np.nan)
     origin, d_origin = nearest_airport(gps["latitude"][i0], gps["longitude"][i0])
     destination, d_destination = nearest_airport(gps["latitude"][i1], gps["longitude"][i1])
-    return SimpleNamespace(flight=flight, color=FLIGHT_COLORS[flight], takeoff=takeoff, duration=landing - takeoff,
+    return SimpleNamespace(flight=flight, color=flight_color(flight), takeoff=takeoff, duration=landing - takeoff,
                            origin=origin, origin_km=d_origin, destination=destination, destination_km=d_destination,
                            gps_span=(gps["time"][0], gps["time"][-1]),
                            track={"time": t, "latitude": lat, "longitude": lon})
@@ -174,10 +174,15 @@ def flight_layer(F, grid):
     return F
 
 
+def flight_color(flight):
+    """Colour of a flight from FLIGHT_PALETTE by its number (WG02 first), wrapping around after the last."""
+    return FLIGHT_PALETTE[(int(flight[2:]) - FIRST_FLIGHT_NUMBER) % len(FLIGHT_PALETTE)]
+
+
 def available_flights(names=None):
-    """Flights of airglow_cameras.FLIGHTS (or the given names) that have a reduced file and a colour."""
-    names = names or list(ac.FLIGHTS)
-    return [f for f in names if f in FLIGHT_COLORS and os.path.exists(ac.reduced_path(f, ac.LAYER_HEIGHT_M))]
+    """Flights of airglow_cameras.flights() (or the given names) that have a reduced file."""
+    names = names or ac.flights()
+    return [f for f in names if os.path.exists(ac.reduced_path(f, ac.LAYER_HEIGHT_M))]
 
 
 def settings(flights):
@@ -358,7 +363,7 @@ def main():
         raise SystemExit("usage: airglow_flights_map.py [notest] " + " ".join(f"[--{o}=...]" for o in OPTIONS))
     flights = available_flights(opts["flights"].split(",") if "flights" in opts else None)
     print(f"[i] flights with a reduced file: {', '.join(flights)}; without: "
-          f"{', '.join(f for f in ac.FLIGHTS if f not in flights) or 'none'}", flush=True)
+          f"{', '.join(f for f in ac.flights() if f not in flights) or 'none'}", flush=True)
     S = settings(flights)
     print(f"[i] {S.frame_time.size} frames, T + 0:00 to T + {elapsed_label(S.frame_time[-1])}", flush=True)
     if "notest" not in args:

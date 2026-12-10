@@ -863,8 +863,9 @@ def main():
               f"{len(S.los_kzs)} plain slices across the layer"
               + (f" at {', '.join(f'{z / 1e3:.3f}' for z in S.los_z_m)} km" if S.los_kzs else ""), flush=True)
         flight = opts.get("flight", sim.split("_")[0])
-        if flight not in ac.FLIGHTS:
-            raise SystemExit(f"--figure={figure} needs --flight= one of {', '.join(ac.FLIGHTS)}")
+        if "flight" not in opts and flight not in ac.flights():
+            raise SystemExit(f"--figure={figure} needs --flight= (default: first token of the run name, {flight}); "
+                             f"flights with camera data: {', '.join(ac.flights())}")
         animate_cameras(S, flight, full, opts.get("time"), outdir)
         return
     render = dict(zip(FIGURES, (render_frame, render_comparison_frame)))[figure]

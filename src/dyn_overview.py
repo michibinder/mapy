@@ -36,11 +36,13 @@ FLIGHT_WIND_TICKS = np.arange(0.0, FLIGHT_WIND_VMAX + 1.0, 10.0)
 WIND_LABEL = r"$|\mathbf{v}_h|$ / m$\,$s$^{-1}$"
 BARB_COLOR = "black"
 TWO_SCALE_BARB_COLOR = "white"
+CURTAIN_SITES = {"track": "ALIMA", "column": "lidar"}
 CORAL_FRAME = {
     "site": "CORAL",
     "lidar_curtain": "column",
     "lidar_zmin_m": 0.0,
     "section_xy_m": (0.0, 0.0),
+    "section_rule": "ground",
     "axis_names": ("streamwise x", "spanwise y"),
     "tprime_levels_m": (20000.0, 40000.0, 60000.0),
     "map_vars": ("t", "t", "t"),
@@ -64,6 +66,7 @@ ICELAND_FRAME = {
     "lidar_curtain": "column",
     "lidar_zmin_m": 0.0,
     "section_xy_m": None,
+    "section_rule": "ground",
     "axis_names": ("x", "y"),
     "tprime_levels_m": (10000.0, 30000.0, 50000.0),
     "map_vars": ("t", "t", "t"),
@@ -83,10 +86,11 @@ ICELAND_FRAME = {
     "isobars": True,
 }
 FLIGHT_FRAME = {
-    "site": "ALIMA",
+    "site": CURTAIN_SITES["track"],
     "lidar_curtain": "track",
     "lidar_zmin_m": plt_helper.ALIMA_ZMIN_KM * 1e3,
     "section_xy_m": None,
+    "section_rule": "track",
     "axis_names": ("x", "y"),
     "tprime_levels_m": (30000.0, 45000.0, 60000.0),
     "map_vars": ("t", "t", "w"),
@@ -107,10 +111,11 @@ FLIGHT_FRAME = {
 }
 REGIONS = {
     "default": {
-        "site": "lidar",
+        "site": CURTAIN_SITES["column"],
         "lidar_curtain": "column",
         "lidar_zmin_m": 15000.0,
         "section_xy_m": None,
+        "section_rule": "ground",
         "axis_names": ("x", "y"),
         "tprime_levels_m": (20000.0, 40000.0, 60000.0),
         "map_vars": ("t", "t", "t"),
@@ -136,6 +141,7 @@ REGIONS = {
         "lidar_curtain": "column",
         "lidar_zmin_m": 12000.0,
         "section_xy_m": None,
+        "section_rule": "ground",
         "axis_names": ("x", "y"),
         "tprime_levels_m": (1500.0, 12000.0, 50000.0),
         "map_vars": ("t", "t", "t"),
@@ -160,15 +166,7 @@ REGIONS = {
     "iceagnesi": {**ICELAND_FRAME, "site": "summit", "tprime_levels_m": (13000.0, 30000.0, 50000.0),
                   "wind_levels_m": (2000.0, 30000.0, 50000.0), "gw_hp_cutoff_m": 250e3, "w_clim": 10.0,
                   "isobars": False},
-    "WG04": {**FLIGHT_FRAME, "section_xy_m": (22.8e3, 41.2e3)},
-    "WG05": {**FLIGHT_FRAME, "section_xy_m": (-124.4e3, -251.6e3)},
-    "WG07": {**FLIGHT_FRAME, "section_xy_m": (-402.8e3, 271.6e3)},
-    "WG10": {**FLIGHT_FRAME, "section_xy_m": (131.6e3, -307.6e3)},
-    "WG11": {**FLIGHT_FRAME, "section_xy_m": (440.4e3, -59.6e3)},
-    "WG12": {**FLIGHT_FRAME, "section_xy_m": (266.8e3, -342.0e3)},
-    "WG13": {**FLIGHT_FRAME, "section_xy_m": (-206.0e3, -165.2e3)},
-    "greenland": {**FLIGHT_FRAME, "section_xy_m": (-270.0e3, 215.6e3)},
-    "greenland_jm": {**FLIGHT_FRAME, "section_xy_m": (331.6e3, -32.4e3), "map_vars": ("t", "w", "w")},
+    "flight": FLIGHT_FRAME,
 }
 GW_HP_CUTOFF_MAX_M = 500e3
 GW_HP_CUTOFF_DOMAIN_FRACTION = 1.0 / 3.0
@@ -191,6 +189,11 @@ ISENTROPE_LABEL_ZMAX = 0.88  # axes fraction: label ceiling, below the panel tit
 # panel (a) roughly uniform in z; theta grows to ~7e4 K at the 120 km model top, so
 # the list must run that far or the contours stop dead around 90 km (the old 9500 K
 # ceiling). Extend it if a run's lid goes higher.
+SECTION_NEAR_M = 25e3
+SECTION_ALONG_DEG = 30.0
+SECTION_AIRBORNE_M = 1000.0
+MAP_VAR_CHOICES = ("t", "w")
+OPTIONS = ("region", "lidar", "sections", "maps")
 SPONGE_COLOR = "black"
 SPONGE_LW = 1.0
 SPONGE_LS = (0, (1, 1.4))
@@ -298,11 +301,14 @@ def plain_level_index(dsz, z_m):
 
 
 def region_key(sim, region=None):
-    """REGIONS key: the given region, else the sim-name prefix, else the generic default."""
+    """REGIONS key: the given region, else the sim-name prefix, else "flight" for a run with a track.nc, else
+    the default."""
     if region is not None:
         return region
     prefix = sim.split("_")[0]
-    return prefix if prefix in REGIONS else "default"
+    if prefix in REGIONS:
+        return prefix
+    return "flight" if os.path.exists(f"{RUNDIR}/{sim}/track.nc") else "default"
 
 
 def region_settings(sim, region=None):
@@ -353,12 +359,51 @@ def highest_slice(ds, dim):
     return float(ds[dim].values[int(np.argmax(peak.values))])
 
 
-def section_positions(dsx, dsy, reg):
-    """x of the yz and y of the xz section [m]: the region's fixed point, else the output
+def section_positions(dsx, dsy, reg, given=None):
+    """x of the yz and y of the xz section [m]: the given point, else the region's fixed point, else the output
     slices over the highest ground."""
-    if reg["section_xy_m"] is not None:
-        return reg["section_xy_m"]
+    fixed = given or reg["section_xy_m"]
+    if fixed is not None:
+        return fixed
     return highest_slice(dsx, "x"), highest_slice(dsy, "y")
+
+
+def section_minutes(track, sponge, dsz, dsx, dsy):
+    """Flight minutes near (within SECTION_NEAR_M) and along (track direction within SECTION_ALONG_DEG of the
+    section) every slice of slices_x and slices_y while the aircraft is airborne in the absorber-free interior:
+    {"x": (positions, near, along), "y": ...}."""
+    dt = float(np.median(np.diff(track.trk_t)))
+    direction = np.array([plt_helper.heading_deg(track, k) for k in range(track.trk_t.size)])
+    x0, x1 = float(dsz.x.values.min()) + sponge["wx"], float(dsz.x.values.max()) - sponge["wx"]
+    y0, y1 = float(dsz.y.values.min()) + sponge["wy"], float(dsz.y.values.max()) - sponge["wy"]
+    airborne = ((track.trk_alt > SECTION_AIRBORNE_M) & (track.trk_x >= x0) & (track.trk_x <= x1)
+                & (track.trk_y >= y0) & (track.trk_y <= y1))
+    result = {}
+    for dim, ds, coord, axis_deg in (("x", dsx, track.trk_x, 90.0), ("y", dsy, track.trk_y, 0.0)):
+        positions = ds[dim].values
+        near = np.array([airborne & (np.abs(coord - pos) <= SECTION_NEAR_M) for pos in positions])
+        off_axis = np.abs((direction - axis_deg + 90.0) % 180.0 - 90.0)
+        along = near & (off_axis <= SECTION_ALONG_DEG)
+        result[dim] = (positions, near.sum(axis=1) * dt / 60.0, along.sum(axis=1) * dt / 60.0)
+    return result
+
+
+def track_section_positions(track, sponge, dsz, dsx, dsy):
+    """Sections with the most flight minutes along them, else near them, else over the highest ground, per axis;
+    also returns the minutes {"x": (near, along), "y": ...} of the chosen ones."""
+    minutes = section_minutes(track, sponge, dsz, dsx, dsy)
+    chosen, chosen_minutes = [], {}
+    for dim, ds in (("x", dsx), ("y", dsy)):
+        positions, near, along = minutes[dim]
+        score = along if along.max() > 0 else near
+        if score.max() > 0:
+            k = int(np.argmax(score))
+            chosen.append(float(positions[k]))
+            chosen_minutes[dim] = (float(near[k]), float(along[k]))
+        else:
+            chosen.append(highest_slice(ds, dim))
+            chosen_minutes[dim] = (0.0, 0.0)
+    return tuple(chosen), chosen_minutes
 
 
 def gw_hp_cutoff(reg, dsz):
@@ -561,13 +606,19 @@ def lidar_curtain(sim, x_m, y_m, z0_m, records, variant="t"):
     return times, zu, tp
 
 
-def track_curtain(S, variant="t"):
-    """Store the flown track (trk_t, trk_x, trk_y, trk_dt) in S; return the virtual ALIMA T' (variant tke: TKE) along
-    it from S.lidar_zmin_m as (t [s], z [m], curtain), empty where no track sample lies within trk_dt."""
+def read_flight_track(sim, variant):
+    """The run's track.nc (plt_helper.read_track, profiles of TKE for variant tke, else temperature); stops with a
+    message when the run has none."""
+    path = f"{RUNDIR}/{sim}/track.nc"
+    if not os.path.exists(path):
+        sys.exit(f"[x] {sim} has no track.nc: the track curtain and the flight sections need the track output")
+    return plt_helper.read_track(path, "tke" if variant == "tke" else "temperature")
+
+
+def track_curtain(S, variant, track):
+    """Virtual ALIMA T' (variant tke: TKE) along the track from S.lidar_zmin_m as (t [s], z [m], curtain), empty
+    where no track sample lies within trk_dt."""
     tke = variant == "tke"
-    track = plt_helper.read_track(f"{RUNDIR}/{S.sim}/track.nc", "tke" if tke else "temperature")
-    S.trk_t, S.trk_x, S.trk_y = track.trk_t, track.trk_x, track.trk_y
-    S.trk_dt = float(np.median(np.diff(track.trk_t)))
     tp, t, z_km = plt_helper.alima_curtain(track, track.trk_profile, S.lidar_zmin_m / 1e3,
                                            None if tke else plt_helper.ALIMA_VERT_CUTOFF_KM)
     tp[plt_helper.track_gap(t, track.trk_t, S.trk_dt)] = np.nan
@@ -697,12 +748,24 @@ def utc_of(S, t_s):
     return np.datetime64(S.t0) + np.timedelta64(int(t_s), "s")
 
 
-def run_settings(sim, variant, region=None, extra_levels_m=()):
-    """Region table entry plus everything derived from the run itself; isobar levels also for the maps at extra_levels_m."""
+def run_settings(sim, variant, region=None, extra_levels_m=(), lidar=None, sections_xy_m=None, map_vars=None):
+    """Region table entry plus what is derived from the run; isobar levels also for the maps at extra_levels_m. lidar
+    ("track" or "column"), sections_xy_m (x of the yz, y of the xz section [m]) and map_vars override the entry."""
     reg = region_settings(sim, region)
+    if lidar is not None and lidar != reg["lidar_curtain"]:
+        reg = {**reg, "lidar_curtain": lidar, "site": CURTAIN_SITES[lidar]}
+    if map_vars is not None:
+        reg = {**reg, "map_vars": map_vars}
     dsz, dsy, dsx = open_slices(sim)
     frames, _, rec_x = common_records(sim, (dsz, dsy, dsx))
-    x_yz, y_xz = section_positions(dsx, dsy, reg)
+    sponge = sponge_params(sim)
+    flight = reg["lidar_curtain"] == "track" or reg["section_rule"] == "track"
+    track = read_flight_track(sim, variant) if flight else None
+    minutes = None
+    if sections_xy_m is None and reg["section_xy_m"] is None and reg["section_rule"] == "track":
+        (x_yz, y_xz), minutes = track_section_positions(track, sponge, dsz, dsx, dsy)
+    else:
+        x_yz, y_xz = section_positions(dsx, dsy, reg, sections_xy_m)
     kz_tprime = tuple(plain_level_index(dsz, lev) for lev in reg["tprime_levels_m"])
     kz_wind = tuple(plain_level_index(dsz, lev) for lev in reg["wind_levels_m"])
     kz_maps = sorted(set(kz_tprime + kz_wind + tuple(plain_level_index(dsz, lev) for lev in extra_levels_m)))
@@ -716,12 +779,15 @@ def run_settings(sim, variant, region=None, extra_levels_m=()):
         plevs={kz: fixed_pressure_levels(dsz, kz, frames[-1], reduce[kz]) if reg["isobars"] else np.empty(0)
                 for kz in kz_maps},
         times=dsz.time.values, frames=frames,
-        rects=cube_footprints(sim), sponge=sponge_params(sim))
+        rects=cube_footprints(sim), sponge=sponge, section_minutes=minutes, flight=flight)
     if variant == "tke":
         S.lidar_zmin_m = 0.0
     dsz.close(); dsy.close(); dsx.close()
+    if flight:
+        S.trk_t, S.trk_x, S.trk_y = track.trk_t, track.trk_x, track.trk_y
+        S.trk_dt = float(np.median(np.diff(track.trk_t)))
     if S.lidar_curtain == "track":
-        S.cur_t, S.cur_z, S.cur_tp = track_curtain(S, variant)
+        S.cur_t, S.cur_z, S.cur_tp = track_curtain(S, variant, track)
         S.cur_span_h = (float(S.times[frames[0]]) / 3600.0, float(S.times[frames[-1]]) / 3600.0)
     else:
         S.cur_t, S.cur_z, S.cur_tp = lidar_curtain(sim, x_yz, y_xz, S.lidar_zmin_m, rec_x, variant)
@@ -927,7 +993,7 @@ def render_frame(args):
     plot_speed_map(ax_i, dsz, it, kz_top, S.speed_lev_up, cmap_up, terr, barb_color, S)
     panel_letter(ax_i, "i")
     panel_label(ax_i, f"z: {km_label(dsz.z.values[kz_top])} km")
-    if track:
+    if S.flight:
         draw_flight_marks(map_axes, S, tval)
 
     for ax in (ax_d, ax_e, ax_f):
@@ -962,22 +1028,72 @@ def render_frame(args):
     return it
 
 
+def cli_option(argv, name):
+    """Value of the --name=VALUE argument in argv, or None."""
+    prefix = f"--{name}="
+    return next((a[len(prefix):] for a in argv if a.startswith(prefix)), None)
+
+
+def parse_options(argv):
+    """The overrides of run_settings from the command line: (region, lidar, sections_xy_m [m], map_vars)."""
+    unknown = [a for a in argv if a.startswith("--") and a[2:].split("=")[0] not in OPTIONS]
+    if unknown:
+        sys.exit(f"[x] unknown option {' '.join(unknown)}; known: {', '.join('--' + o for o in OPTIONS)}")
+    region, lidar, sections, maps = (cli_option(argv, name) for name in OPTIONS)
+    if lidar not in (None, "track", "column"):
+        sys.exit("[x] --lidar must be track or column")
+    if sections is not None:
+        try:
+            x_km, y_km = (float(v) for v in sections.split(","))
+        except ValueError:
+            sys.exit("[x] --sections must be XKM,YKM")
+        sections = (x_km * 1e3, y_km * 1e3)
+    if maps is not None:
+        maps = tuple(maps.split(","))
+        if len(maps) != 3 or any(m not in MAP_VAR_CHOICES for m in maps):
+            sys.exit("[x] --maps must be three of t or w, e.g. t,w,w")
+    return region, lidar, sections, maps
+
+
+def km_tag(value_m):
+    """Rounded km of value_m for a folder name, m for minus: -32400 -> m32."""
+    km = round(value_m / 1e3)
+    return f"{'m' if km < 0 else ''}{abs(km)}"
+
+
+def output_name(sim, variant, mode, region, lidar, sections, maps):
+    """Folder and mp4 name: dyn_<var>_<mode>[_<region>][_col|_trk][_x<km>_y<km>][_m<abc>]_<sim>; a tag only for an
+    option that is given (lidar: that differs from the entry's)."""
+    tags = "" if region is None else f"_{region}"
+    if lidar is not None and lidar != region_settings(sim, region)["lidar_curtain"]:
+        tags += "_col" if lidar == "column" else "_trk"
+    if sections is not None:
+        tags += f"_x{km_tag(sections[0])}_y{km_tag(sections[1])}"
+    if maps is not None:
+        tags += "_m" + "".join(maps)
+    return f"dyn_{variant}_{mode}{tags}_{sim}"
+
+
 def main():
-    """dyn_overview.py SIM [notest] [w|t|tke] [wind|tprime] [--region=KEY]: test frame, or all frames + mp4."""
+    """dyn_overview.py SIM [notest] [w|t|tke] [wind|tprime] [--region=KEY] [--lidar=track|column] [--sections=XKM,YKM]
+    [--maps=A,B,C]: test frame, or all frames + mp4."""
     sim = sys.argv[1]
     full = "notest" in sys.argv[2:]
     variant = next((v for v in VARIANTS if v in sys.argv[2:]), "t")
     mode = "tprime" if "tprime" in sys.argv[2:] else "wind"
-    region = next((a.split("=", 1)[1] for a in sys.argv[2:] if a.startswith("--region=")), None)
-    tag = "" if region is None else f"_{region}"
-    outdir = f"{OUTBASE}/dyn_{variant}_{mode}{tag}_{sim}"
+    region, lidar, sections, maps = parse_options(sys.argv[2:])
+    outdir = f"{OUTBASE}/{output_name(sim, variant, mode, region, lidar, sections, maps)}"
     os.makedirs(outdir, exist_ok=True)
 
-    S = with_retries(run_settings, sim, variant, region)
+    S = with_retries(run_settings, sim, variant, region, (), lidar, sections, maps)
     print(f"[i] T0 (UTC of model_time 0): {S.t0}", flush=True)
-    origin = "--region" if region is not None else "sim-name prefix"
+    origin = "--region" if region is not None else "sim-name prefix" if S.region == sim.split("_")[0] else "automatic"
     print(f"[i] region {S.region!r} ({origin}) -> site {S.site}; sections x={S.x_yz/1e3:.1f} km, "
           f"y={S.y_xz/1e3:.1f} km; T' high-pass {S.cutoff/1e3:.0f} km", flush=True)
+    if S.section_minutes is not None:
+        print(f"[i] sections chosen by flight time: x {S.section_minutes['x'][0]:.0f} min near / "
+              f"{S.section_minutes['x'][1]:.0f} min along, y {S.section_minutes['y'][0]:.0f} / "
+              f"{S.section_minutes['y'][1]:.0f} min", flush=True)
     if S.lidar_curtain == "track":
         print(f"[i] panel c: virtual ALIMA curtain along track.nc, {S.trk_t.size} samples "
               f"{utc_stamp(S, S.trk_t[0])} to {utc_stamp(S, S.trk_t[-1])} UTC, "
