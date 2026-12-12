@@ -34,7 +34,8 @@ from dyn_overview import (BARB_COLOR, FIG_DPI, OUTBASE, WIND_CMAP, WIND_LABEL, m
                           tprime_plane, RUNDIR, km_label, nearest_index, open_slices, plain_level_index,
                           plot_speed_map, plot_tprime_map, render_records, run_settings, shade_sponges_map,
                           surface_height, tprime_scale, utc_of, utc_stamp, with_retries)
-from weather_map import PRECIP_LABEL, PRECIP_LEVELS, WEATHER_LABEL, WEATHER_LABEL_NO_CAPE, draw_weather, field_source, model_time_of, weather_settings
+from weather_map import (CLOUD_LABEL, CLOUD_TICKS_KM, PRECIP_LABEL, PRECIP_TICKS, WEATHER_LABEL, draw_weather, model_time_of,
+                         weather_settings)
 from lidar_obs_sims_curtains import TEMP_CLIM
 
 plt.style.use(Path(__file__).with_name("latex_default.mplstyle"))
@@ -44,7 +45,7 @@ USAGE = ("virtual_airglow_alima.py SIM [notest] [--time=HH:MM] [--layer=KM] [--r
          "[--weighting=side|vertical|los] [--weather[=e|d]]: test frame, or all frames the flight track covers "
          "(virtual_airglow_cameras: the frames of the measured animation) and the mp4, written to "
          "OUTBASE/<figure>[_<weighting>][_weather]_<SIM>/ (weighting vertical or los); --weather: the weather map "
-         "(clouds, precipitation, CAPE) replaces map e or d of the overview; the flight of virtual_airglow_cameras is "
+         "(opaque cloud-top height, precipitation) replaces map e or d of the overview; the flight of virtual_airglow_cameras is "
          "the first token of SIM (WG07_pmap_800m); its layer weight lies along the line of sight for the cameras "
          "LOS_CAMERAS[weighting] when the plain slices resolve the layer (slices_resolve_layer)")
 DEFAULT_LAYER_KM = 85.5
@@ -127,9 +128,8 @@ LOS_MAX_STEP_FWHM = 0.6
 OPTIONS = ("time", "layer", "region", "oh-cmap", "wind-cmap", "figure", "flight", "weighting", "weather")
 WEATHER_PANELS = ("d", "e")
 WEATHER_TAG = "weather"
-WEATHER_CLOUD_VAR = "cloud_top_temperature"
 WEATHER_CBAR_ROWS = 2.5
-WEATHER_CBAR_BOXES = ((0.0, 0.2, 1.0, 0.12), (0.0, 0.83, 1.0, 0.12), (0.0, 0.83, 1.0, 0.12))
+WEATHER_CBAR_BOXES = ((0.0, 0.2, 1.0, 0.12), (0.0, 0.83, 1.0, 0.12), (0.0, 0.83, 1.0, 0.12), (0.0, 0.2, 1.0, 0.12))
 NPROC = int(os.environ.get("AIRGLOW_NPROC", "32"))
 FPS = 12
 
@@ -520,17 +520,6 @@ def center_colorbar(cax, ref_width, span):
     cax.set_position([(span[0] + span[1] - width) / 2.0, box.y0, width, box.height])
 
 
-def require_weather(sim):
-    """weather_settings of the run, or a SystemExit when neither its slices_z.nc nor its cube holds the cloud fields."""
-    source = field_source(sim)
-    if not os.path.exists(source):
-        raise SystemExit(f"--weather needs {source} with the 2D cloud fields; {sim} has neither that nor slices_z.nc with them")
-    with xr.open_dataset(source, decode_times=False) as ds:
-        if WEATHER_CLOUD_VAR not in ds:
-            raise SystemExit(f"--weather needs {WEATHER_CLOUD_VAR} in {source}; the run wrote no cloud output")
-    return weather_settings(sim)
-
-
 def hp_label(S):
     """Label part naming the horizontal high-pass of the T' maps."""
     return rf"$T'$: $\lambda_h<{S.cutoff/1e3:.0f}$ km"
@@ -600,7 +589,7 @@ def render_frame(S, it, path):
     ax_prof = fig.add_subplot(row_c[1], sharey=ax_lid)
     ax_low, ax_up = fig.add_subplot(gs[2, 0]), fig.add_subplot(gs[2, 1])
     if weather:
-        cax_tp, cax_wind, cax_precip = plt_helper.cell_colorbar_axes(fig, gs[3, :], WEATHER_CBAR_BOXES)
+        cax_tp, cax_wind, cax_precip, cax_cloud = plt_helper.cell_colorbar_axes(fig, gs[3, :], WEATHER_CBAR_BOXES)
     else:
         cax_tp, cax_wind = plt_helper.cell_colorbar_axes(fig, gs[3, :], (BOTTOM_CBAR_BOX,) * 2)
 
@@ -623,10 +612,10 @@ def render_frame(S, it, path):
                                                        isobar_labels=False)
     cf = cf_low if cf_low is not None else cf_up
     if weather:
-        pc_weather, has_cape = draw_weather(dict(d=ax_low, e=ax_up)[weather], S.weather, tval, dsz, it, coast=coast)
+        pc_cloud, pc_precip = draw_weather(dict(d=ax_low, e=ax_up)[weather], S.weather, tval, dsz, it, coast=coast)
     for ax, kz, name in ((ax_low, kz_low, "d"), (ax_up, S.kz_wind_up, "e")):
         plt_helper.add_inset_label(ax, f"z: {km_label(z[kz])} km" if name != weather else
-                                   WEATHER_LABEL if has_cape else WEATHER_LABEL_NO_CAPE)
+                                   WEATHER_LABEL)
         ax.set_xlabel(f"{xname} / km")
         draw_flight(ax, S, k, AIRCRAFT_FONTSIZE_MAP)
     ax_low.set_ylabel(f"{yname} / km")
@@ -644,10 +633,13 @@ def render_frame(S, it, path):
                  label=r"$T'$ / K")
     fig.colorbar(cf, cax=cax_wind, orientation="horizontal", ticks=WIND_TICKS, label=WIND_LABEL)
     if weather:
-        fig.colorbar(pc_weather, cax=cax_precip, orientation="horizontal", ticks=PRECIP_LEVELS, label=PRECIP_LABEL)
+        fig.colorbar(pc_precip, cax=cax_precip, orientation="horizontal", ticks=PRECIP_TICKS, format="%g",
+                     label=PRECIP_LABEL)
+        fig.colorbar(pc_cloud, cax=cax_cloud, orientation="horizontal", ticks=CLOUD_TICKS_KM, extend="max",
+                     label=CLOUD_LABEL)
         weather_column = WEATHER_PANELS.index(weather)
-        cax_oh = pin_layout(fig, ax_oh, ax_lid, ax_prof, (ax_low, ax_up), (cax_tp, cax_wind, cax_precip),
-                            (0, weather_column ^ 1, weather_column))
+        cax_oh = pin_layout(fig, ax_oh, ax_lid, ax_prof, (ax_low, ax_up), (cax_tp, cax_wind, cax_precip, cax_cloud),
+                            (weather_column ^ 1, weather_column ^ 1, weather_column, weather_column))
     else:
         cax_oh = pin_layout(fig, ax_oh, ax_lid, ax_prof, (ax_low, ax_up), (cax_tp, cax_wind))
     fig.colorbar(pc_oh, cax=cax_oh, extend="both", label=r"$T'$ / K")
@@ -835,7 +827,7 @@ def main():
         raise SystemExit(f"--weather is for --figure={FIGURES[0]} only")
     S = flight_settings(sim, float(opts.get("layer", DEFAULT_LAYER_KM)), opts.get("region"))
     S.weather_panel = weather
-    S.weather = require_weather(sim) if weather else None
+    S.weather = weather_settings(sim) if weather else None
     S.oh_cmap = opts.get("oh-cmap", ac.IMAGE_CMAP)
     S.wind_cmap = opts.get("wind-cmap", WIND_CMAP)
     figure = opts.get("figure", FIGURES[0])

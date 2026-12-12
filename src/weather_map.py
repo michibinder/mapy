@@ -1,4 +1,3 @@
-import glob
 import os
 from types import SimpleNamespace
 
@@ -11,39 +10,35 @@ import yaml
 
 import matplotlib
 matplotlib.use("Agg")
-from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColormap
+from matplotlib.colors import BoundaryNorm, ListedColormap
 from cmcrameri import cm as cmc
 
 import plt_helper
-from dyn_overview import (DEFAULT_T0_UTC, FIGBASE, PRESSURE_SMOOTH_CELLS, RUNDIR, draw_surface_marks, map_pressure,
-                          sim_reftime, sponge_params, static_field, surface_k, utc_of)
+from dyn_overview import (DEFAULT_T0_UTC, PRESSURE_SMOOTH_CELLS, RUNDIR, draw_surface_marks, map_pressure, sim_reftime,
+                          sponge_params, static_field, surface_k, utc_of)
 
 FILL_LIMIT = 1.0e29
-KELVIN = 273.15
-IR_RANGE_C = (-50.0, 10.0)
-CLOUD_CMAP = LinearSegmentedColormap.from_list("cloud_top", ["0.98", "0.62"])
+CLOUD_CMAP = cmc.nuuk
+CLOUD_LEVELS_KM = np.arange(0.0, 10.5, 0.5)
+CLOUD_TICKS_KM = np.arange(0.0, 10.1, 2.0)
+CLOUD_LABEL = "opaque cloud-top height / km"
 SEA_COLOR = "#c3d6e6"
 LAND_COLOR = "#dcd3ba"
 BASE_CMAP = ListedColormap([SEA_COLOR, LAND_COLOR])
-PRECIP_LEVELS = np.array([0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0])
-CAPE_CONTOUR_LEVELS = (25.0, 50.0, 100.0, 200.0)
-CAPE_CONTOUR_COLORS = ("#e31a1c", "#c2185b", "#8e24aa", "#4a148c")
-CAPE_CONTOUR_LW = 1.8
+PRECIP_CMAP = cmc.tokyo
+PRECIP_TICKS = np.array([0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 8.0])
+PRECIP_LEVELS = plt_helper.halved_bins(PRECIP_TICKS)
+PRECIP_LABEL = r"precipitation rate / mm$\,$h$^{-1}$"
 WEATHER_ISOBAR_STEP_HPA = 1.0
 WEATHER_ISOBAR_MAJOR_EVERY = 5
 WEATHER_ISOBAR_COLOR = "0.25"
 WEATHER_ISOBAR_LW = (0.3, 0.7)
 OROG_MASK_M = 500.0
 WEATHER_LAND_M = 1.0
-CAPE_SMOOTH_CELLS = 12.0
-CAPE_LABEL_FONTSIZE = 7.5
-CAPE_FIELD = "sbcape"
-WEATHER_LABEL = "clouds, precipitation, CAPE (hourly, interpolated)"
-WEATHER_LABEL_NO_CAPE = "clouds, precipitation"
-PRECIP_LABEL = r"precipitation rate / mm$\,$h$^{-1}$"
-WEATHER_VARS = ("cloud_top_temperature", "surface_precipitation")
+WEATHER_LABEL = "clouds, precipitation"
+WEATHER_VARS = ("opaque_cloud_top_height", "surface_precipitation")
 SLICES_FILE = "slices_z.nc"
-CUBE_FILE = "cube_0.nc"
+FIELD_DIMS = ("time", "x", "y")
 
 
 def clean(a):
@@ -52,35 +47,25 @@ def clean(a):
     return np.where(np.isfinite(a) & (np.abs(a) < FILL_LIMIT), a, np.nan)
 
 
-def field_source(sim):
-    """slices_z.nc of the run when it holds the weather map's fields as (time, x, y) variables, else its cube_0.nc."""
-    path = f"{RUNDIR}/{sim}/{SLICES_FILE}"
-    if os.path.exists(path):
-        with xr.open_dataset(path, decode_times=False) as ds:
-            if all(v in ds and ds[v].dims == ("time", "x", "y") for v in WEATHER_VARS):
-                return path
-    return f"{RUNDIR}/{sim}/{CUBE_FILE}"
+def missing_fields(path, names):
+    """The names that the slice file at path does not hold as (time, x, y) variables."""
+    with xr.open_dataset(path, decode_times=False) as ds:
+        return [v for v in names if v not in ds or ds[v].dims != FIELD_DIMS]
 
 
 def read_fields(S, it, names=WEATHER_VARS):
-    """Dict of the 2D fields `names` that record `it` of S.source holds (cleaned)."""
+    """Dict of the 2D fields `names` of record `it` of S.source (cleaned)."""
     with xr.open_dataset(S.source, decode_times=False) as ds:
-        return {v: clean(ds[v].isel(time=it).values) for v in names if v in ds}
-
-
-def cape_index(sim):
-    """Sorted (model time [s], path) of the run's hourly CAPE files in FIGBASE."""
-    out = []
-    for path in glob.glob(f"{FIGBASE}/cape_cin_{sim}/cape_cin_t*utc_{sim}.nc"):
-        with xr.open_dataset(path) as ds:
-            out.append((float(ds.attrs["model_time_s"]), path))
-    return sorted(out)
+        return {v: clean(ds[v].isel(time=it).values) for v in names}
 
 
 def weather_settings(sim):
-    """Run-derived settings: source of the 2D fields (field_source), grid [km], frames, UTC origin, absorber widths,
-    domain edges and the CAPE files."""
-    path = field_source(sim)
+    """Run-derived settings: slices_z.nc with the WEATHER_VARS, grid [km], frames, UTC origin, absorber widths and domain
+    edges; stops with one line when the run lacks a field."""
+    path = f"{RUNDIR}/{sim}/{SLICES_FILE}"
+    missing = missing_fields(path, WEATHER_VARS)
+    if missing:
+        raise SystemExit(f"[x] {sim}: {SLICES_FILE} lacks the 2D fields {', '.join(missing)} of the weather map")
     with xr.open_dataset(path, decode_times=False) as ds:
         times = ds.time.values
         x, y = ds.x.values / 1e3, ds.y.values / 1e3
@@ -89,16 +74,14 @@ def weather_settings(sim):
     S = SimpleNamespace(sim=sim, source=path, times=times, frames=frames, x=x, y=y,
                         t0=sim_reftime(sim) or DEFAULT_T0_UTC, sponge=sponge_params(sim),
                         domain_x=np.array([cfg["xmin"], cfg["xmax"]]) / 1e3,
-                        domain_y=np.array([cfg["ymin"], cfg["ymax"]]) / 1e3, cape=cape_index(sim))
+                        domain_y=np.array([cfg["ymin"], cfg["ymax"]]) / 1e3)
     days = {str(utc_of(S, times[it]))[:10] for it in (frames[0], frames[-1])}
     S.multi_day = len(days) > 1
-    if not S.cape:
-        print(f"[i] no CAPE files in {FIGBASE}/cape_cin_{sim}: no CAPE contours", flush=True)
     return S
 
 
 def log_norm(levels, cmap):
-    """Colour step per interval for the levels, white below the first one."""
+    """Colour step per interval for the levels, the colour of the last bin beyond the highest one."""
     return BoundaryNorm(levels, cmap.N, extend="max")
 
 
@@ -108,34 +91,16 @@ def draw_base(ax, x, y, land):
 
 
 def draw_cloud_top(ax, S, r):
-    """Cloud-top temperature [deg C] in light greys (cold tops lighter), only where a column has cloud."""
-    return ax.pcolormesh(S.x, S.y, (r["cloud_top_temperature"] - KELVIN).T, cmap=CLOUD_CMAP, vmin=IR_RANGE_C[0],
-                         vmax=IR_RANGE_C[1], rasterized=True)
+    """Opaque cloud-top height [km] on CLOUD_CMAP (dark = low), only where a column has an opaque cloud; returns the mesh."""
+    return ax.pcolormesh(S.x, S.y, (r["opaque_cloud_top_height"] / 1e3).T, cmap=CLOUD_CMAP,
+                         norm=log_norm(CLOUD_LEVELS_KM, CLOUD_CMAP), rasterized=True)
 
 
-def draw_precip(ax, S, r, under="white"):
-    """Precipitation rate [mm h-1] on logarithmic levels (colour `under` below the lowest); returns the mesh."""
-    cmap = cmc.navia_r.with_extremes(under=under)
+def draw_precip(ax, S, r):
+    """Precipitation rate [mm h-1] on logarithmic levels, transparent below the lowest; returns the mesh."""
+    cmap = PRECIP_CMAP.with_extremes(under=(0.0, 0.0, 0.0, 0.0))
     return ax.pcolormesh(S.x, S.y, (r["surface_precipitation"] * 3600.0).T, cmap=cmap,
                          norm=log_norm(PRECIP_LEVELS, cmap), rasterized=True)
-
-
-def cape_at(S, tval):
-    """Surface-based CAPE [J kg-1] at model time tval: the two hourly files that bracket it blended linearly (the nearest
-    one outside their range), lightly smoothed; (x [km], y [km], field) or None without CAPE files."""
-    if not S.cape:
-        return None
-    times = np.array([t for t, _ in S.cape])
-    k = int(np.clip(np.searchsorted(times, tval) - 1, 0, max(times.size - 2, 0)))
-    pair = S.cape[k:k + 2]
-    weight = 0.0 if len(pair) == 1 else float(np.clip((tval - pair[0][0]) / (pair[1][0] - pair[0][0]), 0.0, 1.0))
-    fields = []
-    for _, path in pair:
-        with xr.open_dataset(path) as ds:
-            fields.append(ds[CAPE_FIELD].values.astype(float))
-            x, y = ds.x.values / 1e3, ds.y.values / 1e3
-    field = fields[0] if len(fields) == 1 else (1.0 - weight) * fields[0] + weight * fields[1]
-    return x, y, scipy.ndimage.gaussian_filter(np.nan_to_num(field), CAPE_SMOOTH_CELLS)
 
 
 def surface_pressure_terrain(dsz, it):
@@ -164,25 +129,21 @@ def draw_dense_isobars(ax, dsz, it):
                 ax.clabel(cs, fontsize=6, fmt="%.0f", colors=WEATHER_ISOBAR_COLOR)
 
 
-def draw_weather(ax, S, tval, dsz, it, coast=None):
+def draw_weather(ax, S, tval, dsz, it, coast=None, marks=True):
     """Weather map at model time tval on slices_z (`dsz`, record `it`): land tones, clouds and precipitation of the nearest
-    record of S.source, CAPE, dense isobars, coast, absorbers; returns the precipitation mesh and whether CAPE is drawn."""
+    record of S.source, dense isobars and, with marks, coast and absorbers; returns the cloud and precipitation meshes."""
     r = read_fields(S, plt_helper.nearest_record(S.times, S.frames, tval))
     terr = static_field(dsz.zcr.isel(z=surface_k(dsz))).values
     base = (dsz.x.values / 1e3, dsz.y.values / 1e3, (terr > WEATHER_LAND_M).astype(float))
     draw_base(ax, *base)
-    draw_cloud_top(ax, S, r)
-    pc = draw_precip(ax, S, r, under=(0.0, 0.0, 0.0, 0.0))
-    cape = cape_at(S, tval)
-    if cape is not None and cape[2].max() > CAPE_CONTOUR_LEVELS[0]:
-        cs = ax.contour(*cape[:2], cape[2].T, levels=CAPE_CONTOUR_LEVELS, colors=CAPE_CONTOUR_COLORS,
-                        linewidths=CAPE_CONTOUR_LW)
-        ax.clabel(cs, fontsize=CAPE_LABEL_FONTSIZE, fmt="%.0f")
+    cloud = draw_cloud_top(ax, S, r)
+    precip = draw_precip(ax, S, r)
     draw_dense_isobars(ax, dsz, it)
-    draw_surface_marks(ax, S.x, S.y, None, base, (S.domain_x, S.domain_y, S.sponge), None, None, coast)
+    if marks:
+        draw_surface_marks(ax, S.x, S.y, None, base, (S.domain_x, S.domain_y, S.sponge), None, None, coast)
     ax.set_xlim(base[0][0], base[0][-1])
     ax.set_ylim(base[1][0], base[1][-1])
-    return pc, cape is not None
+    return cloud, precip
 
 
 def model_time_of(S, hhmm):

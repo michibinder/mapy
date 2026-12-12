@@ -1115,12 +1115,12 @@ def major_formatter_lat(x, pos):
     return "%.f°S" % abs(x)
 
 
-def add_panel_label(ax, label, pad_pt=PANEL_LABEL_PAD_PT):
+def add_panel_label(ax, label, pad_pt=PANEL_LABEL_PAD_PT, fontsize=12):
     """Circled panel letter pad_pt points (one value, or x and y) in from the top-right corner of
-    a 2D or 3D axes."""
+    a 2D or 3D axes; fontsize None takes the style's font size."""
     pad_x, pad_y = np.broadcast_to(pad_pt, 2)
     ax.annotate(label, xy=(1.0, 1.0), xycoords="axes fraction", xytext=(-pad_x, -pad_y),
-                textcoords="offset points", ha="right", va="top", fontsize=12, fontweight="bold",
+                textcoords="offset points", ha="right", va="top", fontsize=fontsize, fontweight="bold",
                 bbox=LABEL_BOX_CIRCLE, zorder=6)
 
 
@@ -1130,13 +1130,13 @@ def add_corner_label(ax, text, x=XLBL, y=YPP, weight="bold"):
                                    weight=weight, bbox=LABEL_BOX_ROUND, zorder=6)
 
 
-def add_inset_label(ax, text, pad_pt=PANEL_LABEL_PAD_PT, zorder=5, anchor=(0.0, 1.0)):
+def add_inset_label(ax, text, pad_pt=PANEL_LABEL_PAD_PT, zorder=5, anchor=(0.0, 1.0), fontsize=None):
     """Round-box descriptive label pad_pt points in from the frame at the axes fraction `anchor` (0, 0.5 or 1 per axis;
-    default the top-left corner, the counterpart of add_panel_label)."""
+    default the top-left corner, the counterpart of add_panel_label), in fontsize (default the style's)."""
     x, y = anchor
     ax.annotate(text, xy=anchor, xycoords="axes fraction", xytext=(pad_pt * (1 - 2 * x), pad_pt * (1 - 2 * y)),
                 textcoords="offset points", ha=("left", "center", "right")[round(2 * x)],
-                va=("bottom", "center", "top")[round(2 * y)], bbox=LABEL_BOX_ROUND, zorder=zorder)
+                va=("bottom", "center", "top")[round(2 * y)], bbox=LABEL_BOX_ROUND, zorder=zorder, fontsize=fontsize)
 
 
 def halo(width, color):

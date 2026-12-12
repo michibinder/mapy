@@ -1347,13 +1347,13 @@ def map_box(proj, extent):
     return lon.min(), lat.min(), lon.max(), lat.max()
 
 
-def graticule(proj4, extent):
+def graticule(proj4, extent, max_lines=(GRATICULE_MAX_LINES, GRATICULE_MAX_LINES)):
     """Meridians and parallels of the map, each a list of (degrees, (n, 2) array [km]), at the smallest steps that
-    give at most GRATICULE_MAX_LINES intervals."""
+    give at most max_lines (meridians, parallels) intervals."""
     proj = Proj(proj4)
     lon0, lat0, lon1, lat1 = map_box(proj, extent)
-    dlon = plt_helper.tick_step(lon1 - lon0, GRATICULE_LON_STEPS, GRATICULE_MAX_LINES)
-    dlat = plt_helper.tick_step(lat1 - lat0, GRATICULE_LAT_STEPS, GRATICULE_MAX_LINES)
+    dlon = plt_helper.tick_step(lon1 - lon0, GRATICULE_LON_STEPS, max_lines[0])
+    dlat = plt_helper.tick_step(lat1 - lat0, GRATICULE_LAT_STEPS, max_lines[1])
     along_lon = np.linspace(lon0 - 5.0, lon1 + 5.0, 400)
     along_lat = np.linspace(max(lat0 - 2.0, -89.9), min(lat1 + 2.0, 89.9), 200)
     meridians = [(v, np.column_stack(proj(np.full(along_lat.size, v), along_lat)) / 1e3)
