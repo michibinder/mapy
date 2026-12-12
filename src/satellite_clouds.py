@@ -50,7 +50,6 @@ FIXED_HEIGHT_IN = 0.35
 STRIP_HEIGHT_IN = 0.75
 STRIP_CBAR_BOX = (0.1, 0.7, 0.8, 0.18)
 WEATHER_CBAR_BOXES = ((0.1, 0.7, 0.38, 0.18), (0.52, 0.7, 0.38, 0.18))
-PRECIP_LABELLED = (0.01, 0.1, 1.0, 8.0)
 CLOUD_EDGE_LABEL = "PMAP cloud edge {} UTC"
 CLOUD_EDGE_LEGEND_KW = {**sm.MAP_LEGEND_KW, "frameon": True, "framealpha": 1.0, "facecolor": "white",
                         "edgecolor": "black"}
@@ -264,14 +263,13 @@ def strip_colorbar(fig, mesh, cax, label, **kwargs):
 
 def add_colorbars(fig, cells, tb_mesh, weather_meshes):
     """Colourbars in the strip cells below the columns: cloud-top height and precipitation rate side by side under the
-    left one, brightness temperature under the right one; all PRECIP_TICKS are ticks, PRECIP_LABELLED are labelled."""
+    left one, brightness temperature under the right one."""
     _, _, ticks = sm.tb_scale()
     cax, = plt_helper.cell_colorbar_axes(fig, cells[1], [STRIP_CBAR_BOX])
     strip_colorbar(fig, tb_mesh, cax, sm.TB_LABEL, ticks=ticks, extend="both")
     cax_cloud, cax_precip = plt_helper.cell_colorbar_axes(fig, cells[0], WEATHER_CBAR_BOXES)
     strip_colorbar(fig, weather_meshes[0], cax_cloud, CLOUD_LABEL, ticks=CLOUD_TICKS_KM, extend="max")
-    strip_colorbar(fig, weather_meshes[1], cax_precip, PRECIP_LABEL, ticks=PRECIP_TICKS)
-    cax_precip.set_xticklabels([f"{t:g}" if t in PRECIP_LABELLED else "" for t in PRECIP_TICKS])
+    strip_colorbar(fig, weather_meshes[1], cax_precip, PRECIP_LABEL, ticks=PRECIP_TICKS, format="%g")
 
 
 def draw_panel(ax, S, key, item, dsz, k, t_s):

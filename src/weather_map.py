@@ -26,8 +26,8 @@ SEA_COLOR = "#c3d6e6"
 LAND_COLOR = "#dcd3ba"
 BASE_CMAP = ListedColormap([SEA_COLOR, LAND_COLOR])
 PRECIP_CMAP = cmc.tokyo
-PRECIP_TICKS = np.array([0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 8.0])
-PRECIP_LEVELS = plt_helper.halved_bins(PRECIP_TICKS)
+PRECIP_LEVELS = np.arange(0.5, 4.125, 0.25)
+PRECIP_TICKS = np.array([0.5, 1.0, 2.0, 3.0, 4.0])
 PRECIP_LABEL = r"precipitation rate / mm$\,$h$^{-1}$"
 WEATHER_ISOBAR_STEP_HPA = 1.0
 WEATHER_ISOBAR_MAJOR_EVERY = 5
@@ -80,7 +80,7 @@ def weather_settings(sim):
     return S
 
 
-def log_norm(levels, cmap):
+def bin_norm(levels, cmap):
     """Colour step per interval for the levels, the colour of the last bin beyond the highest one."""
     return BoundaryNorm(levels, cmap.N, extend="max")
 
@@ -93,14 +93,14 @@ def draw_base(ax, x, y, land):
 def draw_cloud_top(ax, S, r):
     """Opaque cloud-top height [km] on CLOUD_CMAP (dark = low), only where a column has an opaque cloud; returns the mesh."""
     return ax.pcolormesh(S.x, S.y, (r["opaque_cloud_top_height"] / 1e3).T, cmap=CLOUD_CMAP,
-                         norm=log_norm(CLOUD_LEVELS_KM, CLOUD_CMAP), rasterized=True)
+                         norm=bin_norm(CLOUD_LEVELS_KM, CLOUD_CMAP), rasterized=True)
 
 
 def draw_precip(ax, S, r):
-    """Precipitation rate [mm h-1] on logarithmic levels, transparent below the lowest; returns the mesh."""
+    """Precipitation rate [mm h-1] on PRECIP_LEVELS, transparent below the lowest; returns the mesh."""
     cmap = PRECIP_CMAP.with_extremes(under=(0.0, 0.0, 0.0, 0.0))
     return ax.pcolormesh(S.x, S.y, (r["surface_precipitation"] * 3600.0).T, cmap=cmap,
-                         norm=log_norm(PRECIP_LEVELS, cmap), rasterized=True)
+                         norm=bin_norm(PRECIP_LEVELS, cmap), rasterized=True)
 
 
 def surface_pressure_terrain(dsz, it):
