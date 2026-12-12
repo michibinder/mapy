@@ -85,6 +85,8 @@ MIN_BLOCK_FRACTION = 0.5
 MIN_PIXEL_FRAMES = 10
 MIN_BACKGROUND_FRAMES = 120
 MAX_BACKGROUND_GAP_S = 930.0
+BACKGROUND_SIGMA_S = 302.0
+BACKGROUND_SIDE_ENTRIES = 4
 HEADING_TOL_DEG = 15.0
 CLIP_SIGMA = 3.0
 CLIP_PASSES = 2
@@ -604,21 +606,36 @@ def bad_pixels(have):
     return (seen > 0) & (flagged >= BAD_FILE_FRACTION * seen)
 
 
+def entry_chain(times, j):
+    """Indices of up to BACKGROUND_SIDE_ENTRIES entries on each side of the pair (j - 1, j) that follow each other
+    within MAX_BACKGROUND_GAP_S."""
+    lo, hi = j - 1, j
+    while lo > 0 and j - 1 - lo < BACKGROUND_SIDE_ENTRIES - 1 and times[lo] - times[lo - 1] <= MAX_BACKGROUND_GAP_S:
+        lo -= 1
+    while (hi < times.size - 1 and hi - j < BACKGROUND_SIDE_ENTRIES - 1
+           and times[hi + 1] - times[hi] <= MAX_BACKGROUND_GAP_S):
+        hi += 1
+    return np.arange(lo, hi + 1)
+
+
 def background_at(t, heading, gain, series):
-    """Backgrounds at frame times t from the entries of the frame's gain mode within HEADING_TOL_DEG: linear in time
-    between the two that bracket t, else the nearest (NaN if none is near); also their attitude and the nearest flag."""
+    """Backgrounds at frame times t from the entries of the frame's gain mode within HEADING_TOL_DEG: between two
+    entries the Gaussian-weighted mean of those around t (unmasked beyond the pair), else the nearest; attitude, flag."""
     out = np.full((len(t), CAMERA_NY, CAMERA_NX), np.nan, dtype=np.float32)
     attitude = np.full((len(t), 3), np.nan)
     nearest = np.zeros(len(t), dtype=bool)
     for k, tk in enumerate(t):
         match = np.flatnonzero((heading_difference(series[1], heading[k]) <= HEADING_TOL_DEG)
                                & (series[3] == gain[k]))
-        times, stack, att = series[0][match], series[2][match], series[4][match]
+        times, stack, att, raw = (series[i][match] for i in (0, 2, 4, 5))
         j = int(np.searchsorted(times, tk))
         if 0 < j < times.size and times[j] - times[j - 1] <= MAX_BACKGROUND_GAP_S:
-            w = (tk - times[j - 1]) / (times[j] - times[j - 1])
-            out[k] = (1.0 - w) * stack[j - 1] + w * stack[j]
-            attitude[k] = (1.0 - w) * att[j - 1] + w * att[j]
+            use = entry_chain(times, j)
+            w = np.exp(-0.5 * ((tk - times[use]) / BACKGROUND_SIGMA_S) ** 2)
+            w /= w.sum()
+            pair = (use == j - 1) | (use == j)
+            out[k] = np.tensordot(w, np.where(pair[:, None, None], stack[use], raw[use]), axes=1)
+            attitude[k] = w @ att[use]
         elif times.size:
             near = int(np.argmin(np.abs(times - tk)))
             if abs(times[near] - tk) <= MAX_BACKGROUND_GAP_S / 2.0:
@@ -870,8 +887,9 @@ def apply_levels(blocks):
 
 
 def neighbour_backgrounds(series, t0, t1):
-    """The background entries (times, headings, stack) of one camera that can serve frames between t0 and t1."""
-    keep = (series[0] >= t0 - MAX_BACKGROUND_GAP_S) & (series[0] <= t1 + MAX_BACKGROUND_GAP_S)
+    """The background entries (times, headings, stacks, ...) of one camera that can serve frames between t0 and t1."""
+    reach = BACKGROUND_SIDE_ENTRIES * MAX_BACKGROUND_GAP_S
+    keep = (series[0] >= t0 - reach) & (series[0] <= t1 + reach)
     return tuple(v[keep] for v in series)
 
 
@@ -953,15 +971,21 @@ def processing_attributes(flight, layer_m, files, code, block_s, repeats):
         "min_pixel_frames": min(MIN_PIXEL_FRAMES, min_block_frames(block_s)), "min_background_frames": MIN_BACKGROUND_FRAMES,
         "min_signal_counts": MIN_SIGNAL_COUNTS, "signal_subsample": SIGNAL_SUBSAMPLE,
         "max_background_gap_s": MAX_BACKGROUND_GAP_S, "heading_tol_deg": HEADING_TOL_DEG,
+        "background_sigma_s": BACKGROUND_SIGMA_S, "background_side_entries": BACKGROUND_SIDE_ENTRIES,
         "clip_sigma": CLIP_SIGMA, "clip_passes": CLIP_PASSES,
         "hot_filter_px": HOT_FILTER_PX, "hot_sigma": HOT_SIGMA, "noise_factor": NOISE_FACTOR,
         "bad_file_fraction": BAD_FILE_FRACTION, "valid_tolerance": VALID_TOL,
         "altitude_note": "the files' altitude (above mean sea level) is used as height above the ellipsoid",
         "perturbation_definition": "100 * ((counts - offset) / (background - offset) - 1), offset = offset_counts in "
                                    "high gain and low_gain_offset_counts in low gain; background = temporal median of "
-                                   "the selected frames of one gain mode in one heading segment of a file, linear in "
-                                   "time between the mean times of the entries within heading_tol_deg of the frame "
-                                   "heading, in level blocks scaled by the attitude ratio (attitude_definition); "
+                                   "the selected frames of one gain mode in one heading segment of a file (entry); "
+                                   "for a frame between two entries within heading_tol_deg of its heading the mean "
+                                   "of up to background_side_entries entries on each side that follow each other "
+                                   "within max_background_gap_s, with weights exp(-dt^2 / (2 background_sigma_s^2)), "
+                                   "dt = frame time minus mean time of the entry; a pixel needs the two entries next "
+                                   "to the frame to be unsaturated, the entries beyond them enter with their medians "
+                                   "as measured; else the nearest entry; in level blocks scaled by the attitude ratio "
+                                   "(attitude_definition); "
                                    "level-block co-adds are divided by level (level_definition)",
         "turn_definition": "turn block: block centre fails only the roll test (|roll| >= roll_limit_deg); frames: "
                            "all of the block that pass the selection apart from the roll test; not on the map",
@@ -974,7 +998,7 @@ def processing_attributes(flight, layer_m, files, code, block_s, repeats):
         "attitude_definition": "level blocks: background = offset + (B - offset) * V(z_frame) / V(z_background) per "
                                "pixel, V the van Rhijn factor of turn_background_definition, z_frame the zenith angle "
                                "at the frame's roll, pitch and altitude, z_background at the background entries' mean "
-                               "roll, pitch and altitude combined with the weights of the background interpolation",
+                               "roll, pitch and altitude combined with the weights of the background",
         "level_definition": "level blocks: L = running median over the block centres within "
                             f"{LEVEL_WINDOW_S:g} s of the image medians of 1 + a/100 of one camera, in segments cut at "
                             f"gaps over {LEVEL_MAX_GAP_S:g} s, turns and gain switches; level = L^w, w = 1 with the Sun "
@@ -1029,8 +1053,8 @@ def write_reduced(path, flight, layer_m, files, blocks, entries, bad, track, cod
                                                   "comment": "without it 1 + a/100 is about (1 + perturbation/100) * "
                                                              "level * attitude_ratio (image mean, not per pixel)"}),
                 ("background_nearest", "nearest", 0.0, {"long_name": "fraction of the frames that took the nearest "
-                                                                     "background entry instead of an interpolated "
-                                                                     "pair"})):
+                                                                     "background entry instead of the weighted "
+                                                                     "mean of the entries around them"})):
             v = nc.createVariable(key, "f4", ("block", "camera"))
             v[:] = [[blocks[k].get(source, {}).get(cam, default) for cam in CAMERA_ORDER] for k in range(nb)]
             v.setncatts(attrs)
@@ -1150,7 +1174,8 @@ def reduce_flight(flight, layer_m, block_s=BLOCK_S):
                            np.array([np.where(grown_saturation(e["median"]), np.nan, e["median"]) for e in have],
                                     dtype=np.float32).reshape(-1, CAMERA_NY, CAMERA_NX),
                            np.array([e["gain"] for e in have], dtype=np.int8),
-                           np.array([[e["roll"], e["pitch"], e["altitude"]] for e in have]).reshape(-1, 3))
+                           np.array([[e["roll"], e["pitch"], e["altitude"]] for e in have]).reshape(-1, 3),
+                           np.array([e["median"] for e in have], dtype=np.float32).reshape(-1, CAMERA_NY, CAMERA_NX))
             flats[cam] = flat_field(masked, cam, layer_m)
             print(f"[i] {cam}: {len(have)} background entries ({len(have) - len(high)} low gain), masks from "
                   f"{len(masked)} high-gain and {len(low)} low-gain ones, {int(bad[cam][HIGH].sum())} bad pixels, "
