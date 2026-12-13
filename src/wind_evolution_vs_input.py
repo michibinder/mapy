@@ -111,6 +111,8 @@ def input_u(input_dir, half_km):
     times, profs = [], []
     for fn in files:
         ds = xr.open_dataset(fn, decode_times=False)
+        if ds.attrs.get("input_layout") == "slim":
+            raise ValueError(f"{fn} is a slim input file (zero outside the absorber zones): this reads the interior, use a set built with BG3D_SLIM=0")
         sel = x_selection(np.asarray(ds["x"].values, float), half_km)
         iy = int(np.argmin(np.abs(np.asarray(ds["y"].values, float))))
         u = ds["uvelx"].isel(time=0, y=iy).values[sel]       # (ncol, z)

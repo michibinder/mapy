@@ -188,6 +188,8 @@ def read_input_levels(args):
     index, path, V = args
     out = {}
     with xr.open_dataset(path, decode_times=False) as ds:
+        if ds.attrs.get("input_layout") == "slim":
+            raise ValueError(f"{path} is a slim input file (zero outside the absorber zones): build the set with BG3D_SLIM=0 to animate it")
         for var, key in (("uvelx", "u"), ("uvely", "v"), ("exner_total", "exner")):
             a = ds[var].isel(time=0).values
             out[key] = [interp_low(a[:, :, :NZLOW], V)] + [np.ascontiguousarray(a[:, :, k]) for k in V.k_up]

@@ -9,6 +9,8 @@ run's terrain-following grid, and writes PMAP-readable input files:
                             vars xcr/ycr/zcr + uvelx/uvely/uvelz/density/theta_total/
                             exner_total (+ uvel[xy]_ambient copies), exactly the schema of
                             PMAP's own data_<N>.nc output (PMAP interpolates NOTHING on read).
+                            BG3D_SLIM=1 (default): all files zlib-compressed, input_1.. hold only
+                            the boundary fields, zero outside the absorber zones of BG3D_CONFIG.
 
 Pipeline per timestamp (all on a uniform working z grid, PMAP-local Cartesian x/y):
   1. horizontal bilinear interpolation of ERA5-int and JAWARA fields onto the model grid
@@ -46,12 +48,17 @@ series runs sequentially:
 optional N_ONLY = build only input_<N_ONLY>.nc (quick test: N_ONLY=0).
 """
 import functools
+import itertools
 import multiprocessing
 import os
 import sys
+import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import h5py
+import netCDF4
 import numpy as np
 import pyproj
 import scipy.fft
@@ -218,7 +225,16 @@ F0 = OMEGA2 * np.sin(np.deg2rad(ANGLE0))
 BETA0 = OMEGA2 * np.cos(np.deg2rad(ANGLE0)) / RADIUS_SPHERE
 
 UVELZ_CONST = 0.0
-WRITE_AMBIENT_WINDS = True
+WRITE_AMBIENT_WINDS = os.environ.get("BG3D_WRITE_AMBIENT", "0") == "1"
+SLIM = os.environ.get("BG3D_SLIM", "1") == "1"
+RUN_CONFIG = os.environ.get("BG3D_CONFIG")
+COMPLEVEL = int(os.environ.get("BG3D_COMPLEVEL", 1))
+CHUNK_EDGE = int(os.environ.get("BG3D_CHUNK", 64))
+SLIM_REFUSED_BC = ("surface_temperature", "surface_relative_humidity")
+MIN_PRESCRIBED_CELLS = 2
+SHUFFLE_DEFLATE = (h5py.h5z.FILTER_SHUFFLE, h5py.h5z.FILTER_DEFLATE)
+print(f"[cfg] SLIM {SLIM} | CONFIG {RUN_CONFIG} | ambient winds {WRITE_AMBIENT_WINDS} | "
+      f"zlib level {COMPLEVEL} | chunk edge {CHUNK_EDGE}", flush=True)
 
 # Water vapour: interpolate ERA5 specific humidity q -> vapour mixing ratio r = q/(1-q),
 # tapered to zero across the ERA5->JAWARA blend when JAWARA is used (it carries no q).
@@ -656,6 +672,92 @@ def to_zcr(field_work, zcr, dz):
     return out
 
 
+def slim_zones(path, grid):
+    """Absorber geometry of the run config and the interior mask on the grid; refuses configs that read the interior."""
+    from pmaputils.postprocessing.config import SimulationConfig
+    from pmaputils.preprocessing.nesting import _absorber_params_from_config, _build_interior_mask
+
+    cfg = SimulationConfig(path)
+    raw, params = cfg.raw, _absorber_params_from_config(cfg)
+    absorber = raw.get("absorber") or {}
+    td_bc = raw.get("time_dependent_bc") or {}
+    scheme = (raw.get("advection") or {}).get("scheme", "mpdata_xyz")
+    faces = {"xbnd_nwidth": params.xboundaries, "ybnd_nwidth": params.yboundaries, "top_depth": params.top}
+    problems = [f"absorber.{key} is not set (model default 8 cells or 1 m, pmaputils 0)"
+                for key, active in faces.items() if active and key not in absorber]
+    problems += ["absorber.wtop is on"] if absorber.get("wtop") else []
+    problems += ["a bottom absorber is on"] if params.bottom else []
+    problems += [f"time_dependent_bc.{name} is on (a 2D surface field must not be zeroed)"
+                 for name in SLIM_REFUSED_BC if td_bc.get(name)]
+    problems += [] if scheme.startswith("ppm") else [f"advection scheme {scheme}: slim inputs are verified for ppm only"]
+    problems += [] if (raw.get("ppm") or {}).get("bcflux_z", -1) == -1 else ["ppm.bcflux_z is not -1"]
+    for active, width, kind in ((params.xboundaries, params.xbnd_nwidth, "bcx_kind"),
+                                (params.yboundaries, params.ybnd_nwidth, "bcy_kind")):
+        if raw.get(kind, 0) == 0 and (not active or width < MIN_PRESCRIBED_CELLS):
+            problems.append(f"{kind} is prescribed, but its absorber is off or narrower than {MIN_PRESCRIBED_CELLS} cells")
+    if problems:
+        raise SystemExit(f"slim inputs refused for {path}: " + "; ".join(problems))
+    return params, _build_interior_mask(params, grid)
+
+
+def slim_attributes(params, shell):
+    """Global attributes that tell readers the layout of a file and the zones a shell file keeps."""
+    attrs = dict(input_layout="slim" if shell else "complete", run_config=str(RUN_CONFIG))
+    if shell:
+        attrs.update(kept_xbnd_nwidth=int(params.xbnd_nwidth if params.xboundaries else 0),
+                     kept_ybnd_nwidth=int(params.ybnd_nwidth if params.yboundaries else 0),
+                     kept_top_depth_m=float(params.top_depth if params.top else 0.0),
+                     zeroed="every field outside the lateral and top absorber zones; zcr, xcr, ycr only in input_0.nc")
+    return attrs
+
+
+def chunk_shape(shape):
+    """Whole columns: the last axis complete, the others split into equal parts of about CHUNK_EDGE."""
+    return tuple(-(-n // -(-n // CHUNK_EDGE)) for n in shape[:-1]) + shape[-1:]
+
+
+def encode_chunk(array, start, chunk, interior):
+    """Chunk of array at start, zero-padded, interior zeroed when given, byte-shuffled and deflated as HDF5 stores it."""
+    sel = tuple(slice(a, min(a + c, n)) for a, c, n in zip(start, chunk, array.shape))
+    block = np.zeros(chunk, dtype=array.dtype)
+    inner = block[tuple(slice(0, s.stop - s.start) for s in sel)]
+    inner[...] = array[sel]
+    if interior is not None:
+        np.copyto(inner, 0, where=interior[sel])
+    return zlib.compress(np.ascontiguousarray(block.view(np.uint8).reshape(-1, block.itemsize).T), COMPLEVEL)
+
+
+def write_chunks(dataset, array, interior):
+    """Fill a chunked shuffle + deflate HDF5 dataset chunk by chunk, compressing on THREADS threads."""
+    plist = dataset.id.get_create_plist()
+    if tuple(plist.get_filter(i)[0] for i in range(plist.get_nfilters())) != SHUFFLE_DEFLATE:
+        raise RuntimeError(f"{dataset.name}: filter pipeline is not shuffle + deflate")
+    starts = list(itertools.product(*(range(0, n, c) for n, c in zip(array.shape, dataset.chunks))))
+    encode = functools.partial(encode_chunk, array, chunk=dataset.chunks, interior=interior)
+    with ThreadPoolExecutor(max(THREADS, 1)) as pool:
+        for start, blob in zip(starts, pool.map(encode, starts)):
+            dataset.id.write_direct_chunk(start, blob)
+
+
+def write_compressed(path, ds, interior):
+    """Write ds as netCDF4 with zlib + shuffle, its 3D variables chunk-compressed in threads, interior zeroed when given."""
+    tmp = f"{path}.tmp"
+    big = [name for name, var in ds.variables.items() if var.ndim >= 3]
+    with netCDF4.Dataset(tmp, "w") as nc:
+        for dim, size in ds.sizes.items():
+            nc.createDimension(dim, size)
+        for name, var in ds.variables.items():
+            nc_var = nc.createVariable(name, var.dtype, var.dims, zlib=var.ndim > 1, complevel=COMPLEVEL, shuffle=True,
+                                       chunksizes=chunk_shape(var.shape) if name in big else None, fill_value=np.nan)
+            if name not in big:
+                nc_var[...] = var.values
+        nc.setncatts(ds.attrs)
+    with h5py.File(tmp, "r+") as h5:
+        for name in big:
+            write_chunks(h5[name], ds[name].values, None if interior is None or ds[name].ndim != 4 else interior[np.newaxis])
+    os.replace(tmp, path)
+
+
 # ======================================================================================
 # main
 # ======================================================================================
@@ -720,7 +822,8 @@ def stacked_field(name, w, era, jaw, hi_e, hi_j, tstamp, z_work, grid_shape):
     return field
 
 
-def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
+def build_one(n, grid, era, jaw, hi_e, hi_j, z_work, slim):
+    t_start = time.perf_counter()
     tstamp = np.datetime64(T0_UTC) + np.timedelta64(int(n * DT_BC_S), "s")
     print(f"[t{n:02d}] {tstamp}", flush=True)
     shape = (grid.nx, grid.ny)
@@ -815,7 +918,8 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     if float(data["exner_total"].min()) <= 0.0 or float(data["density"].min()) <= 0.0:
         raise RuntimeError(f"non-positive exner/density -- refusing to write input_{n}")
 
-    if WRITE_AMBIENT_WINDS:
+    shell = slim is not None and n > 0
+    if WRITE_AMBIENT_WINDS and not shell:
         data["uvelx_ambient"] = data["uvelx"]
         data["uvely_ambient"] = data["uvely"]
 
@@ -828,9 +932,10 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
             "z": grid.z_comp.astype(np.float32),
         },
     )
-    out["xcr"] = (("x", "y"), grid.xcr)
-    out["ycr"] = (("x", "y"), grid.ycr)
-    out["zcr"] = (("x", "y", "z"), grid.zcr)
+    if not shell:
+        out["xcr"] = (("x", "y"), grid.xcr)
+        out["ycr"] = (("x", "y"), grid.ycr)
+        out["zcr"] = (("x", "y", "z"), grid.zcr)
     out.attrs.update(
         valid_time_utc=str(tstamp), balance_mode=BALANCE_MODE, coriolis_mode=CORIOLIS_MODE,
         blend_m=str(blends[0]), blend_m_wind=str(blends[1]),
@@ -838,17 +943,23 @@ def build_one(n, grid, era, jaw, hi_e, hi_j, z_work):
     )
     Path(OUTDIR).mkdir(parents=True, exist_ok=True)
     fname = f"{OUTDIR}/input_{n}.nc"
-    out.to_netcdf(fname)
-    print(f"      -> {fname}", flush=True)
+    t_write = time.perf_counter()
+    if slim is None:
+        out.to_netcdf(fname)
+    else:
+        out.attrs.update(slim_attributes(slim[0], shell))
+        write_compressed(fname, out, slim[1] if shell else None)
+    print(f"      -> {fname} (computed in {t_write - t_start:.0f} s, written in {time.perf_counter() - t_write:.0f} s)",
+          flush=True)
 
 
-def build_files(worker, numbers, grid, hi_e, hi_j, z_work):
+def build_files(worker, numbers, grid, hi_e, hi_j, z_work, slim):
     """Build the given input files one after another from freshly opened sources, logging under a worker tag."""
     if FILE_WORKERS > 1:
         sys.stdout = LinePrefix(sys.stdout, f"[w{worker}] ")
     era, jaw = open_sources()
     for n in numbers:
-        build_one(n, grid, era, jaw, hi_e, hi_j, z_work)
+        build_one(n, grid, era, jaw, hi_e, hi_j, z_work, slim)
 
 
 def main():
@@ -860,14 +971,18 @@ def main():
             sel = range(int(lo), int(hi) + 1)
         else:
             sel = [int(arg)]
+    if SLIM and not RUN_CONFIG:
+        raise SystemExit("BG3D_SLIM=1 needs BG3D_CONFIG, the config file of the run")
     grid = GridTemplate(GRID_FILE)
+    slim = slim_zones(RUN_CONFIG, grid) if SLIM else None
     era, jaw, hi_e, hi_j, z_work = load_sources(grid)
     era.close()
     if jaw is not None:
         jaw.close()
     numbers = [n for n in range(N_FILES) if sel is None or n in sel]
     context = multiprocessing.get_context("fork")
-    workers = [context.Process(target=build_files, args=(w, numbers[w::FILE_WORKERS], grid, hi_e, hi_j, z_work))
+    workers = [context.Process(target=build_files,
+                               args=(w, numbers[w::FILE_WORKERS], grid, hi_e, hi_j, z_work, slim))
                for w in range(min(FILE_WORKERS, len(numbers)))]
     for worker in workers:
         worker.start()

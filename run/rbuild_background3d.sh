@@ -41,6 +41,11 @@ mkdir -p "$LOGDIR"
 #                           generations -- two of these saturate the same Lustre bandwidth
 #                           and each already writes 23 GB per file.
 #   BG3D_JOBSUFFIX          appended to the job name, to tell concurrent variants apart
+#   BG3D_SLIM (1)           1 = input_0 complete, input_1.. only the BC fields, zero outside the absorbers;
+#                           all compressed. 0 = every file complete and uncompressed, as before
+#   BG3D_CONFIG             the run's config file (absorber geometry), required with BG3D_SLIM=1
+#   BG3D_WRITE_AMBIENT (0)  1 = also write uvelx_ambient, uvely_ambient (never into slim input_1..)
+#   BG3D_COMPLEVEL (1), BG3D_CHUNK (64)    zlib level and horizontal chunk edge (chunks are whole columns)
 BG3D_CPUS=${BG3D_CPUS:-$DEFAULT_CPUS}
 BG3D_MEM=${BG3D_MEM:-240G}
 BG3D_FILE_WORKERS=${BG3D_FILE_WORKERS:-1}
@@ -51,12 +56,17 @@ for v in BG3D_ERA5_FILE BG3D_JAWARA_FILE BG3D_GRID_FILE BG3D_T0_UTC BG3D_N_FILES
          BG3D_OUTDIR BG3D_BLEND_M BG3D_BLEND_M_WIND BG3D_PRESSURE_ANCHOR_M \
          BG3D_DT_BC_S BG3D_ANGLE0 BG3D_WORK_ZTOP BG3D_WRITE_RVAPOUR \
          BG3D_STRATOPAUSE_DT_K BG3D_STRATOPAUSE_Z0_M BG3D_STRATOPAUSE_SIGMA_M \
-         BG3D_THREADS BG3D_FILE_WORKERS; do
+         BG3D_THREADS BG3D_FILE_WORKERS BG3D_SLIM BG3D_CONFIG BG3D_WRITE_AMBIENT \
+         BG3D_COMPLEVEL BG3D_CHUNK; do
     if [ -n "${!v:-}" ]; then
         ENV_EXPORTS="${ENV_EXPORTS}export $v='${!v}'"$'\n'
         echo "  $v=${!v}"
     fi
 done
+if [ "${BG3D_SLIM:-1}" = 1 ] && [ ! -f "${BG3D_CONFIG:-}" ]; then
+    echo "Error: BG3D_SLIM=1 needs BG3D_CONFIG, an existing run config file (got '${BG3D_CONFIG:-}')." >&2
+    exit 1
+fi
 SB_DEPENDENCY=""
 if [ -n "${BG3D_DEPENDENCY:-}" ]; then
     SB_DEPENDENCY="#SBATCH --dependency=afterok:${BG3D_DEPENDENCY}"

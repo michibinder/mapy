@@ -492,6 +492,8 @@ def load_input_lidar(input_dir, off_km=(0.0, 0.0)):
     zcrs, times = [], []
     for k, fn in enumerate(files):
         ds = xr.open_dataset(fn, decode_times=False)
+        if ds.attrs.get("input_layout") == "slim":
+            raise ValueError(f"{fn} is a slim input file (zero outside the absorber zones): this reads the interior, use a set built with BG3D_SLIM=0")
         if k == 0:
             col = column_index(ds, off_km)
             print(f"{Path(input_dir).name}: virtual lidar at "
