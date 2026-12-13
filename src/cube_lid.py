@@ -987,7 +987,9 @@ def add_virtual_lidar_line(plotter, x0, y0, zmin, zmax):
     plotter.add_lines(segments, color=LIDAR_LINE_COLOR, width=LIDAR_LINE_WIDTH)
 
 
-def prepare_scene_data_for_time(ds, time_index, lambda2_level, stride=(1, 1, 1)):
+def prepare_scene_data_for_time(ds, time_index, lambda2_level, stride=(1, 1, 1), smooth_sigma=None):
+    """Fields, lambda2 grid and isosurface of one record; smooth_sigma (default SMOOTH_SIGMA) smooths the derived fields."""
+    smooth_sigma = SMOOTH_SIGMA if smooth_sigma is None else smooth_sigma
     x, y, z, arrays = load_time_slice(
         ds,
         time_index=time_index,
@@ -1007,14 +1009,14 @@ def prepare_scene_data_for_time(ds, time_index, lambda2_level, stride=(1, 1, 1))
     tprime = compute_tprime_from_temperature(temperature, zcr, z)
     lambda2, vort_scalars, vort_mag, vort_vector, vort_name = compute_lambda2_and_vorticity(u, v, w, x, y, z, zcr)
 
-    if SMOOTH_SIGMA and SMOOTH_SIGMA > 0:
+    if smooth_sigma and smooth_sigma > 0:
         if gaussian_filter is None:
             raise ImportError("scipy is required for smoothing; install scipy or set smooth_sigma = 0")
-        lambda2 = gaussian_filter(lambda2, sigma=SMOOTH_SIGMA)
-        vort_scalars = gaussian_filter(vort_scalars, sigma=SMOOTH_SIGMA)
-        vort_mag = gaussian_filter(vort_mag, sigma=SMOOTH_SIGMA)
-        w = gaussian_filter(w, sigma=SMOOTH_SIGMA)
-        tprime = gaussian_filter(tprime, sigma=SMOOTH_SIGMA)
+        lambda2 = gaussian_filter(lambda2, sigma=smooth_sigma)
+        vort_scalars = gaussian_filter(vort_scalars, sigma=smooth_sigma)
+        vort_mag = gaussian_filter(vort_mag, sigma=smooth_sigma)
+        w = gaussian_filter(w, sigma=smooth_sigma)
+        tprime = gaussian_filter(tprime, sigma=smooth_sigma)
 
     point_arrays = {
         "lambda2": lambda2,
@@ -1122,16 +1124,17 @@ def add_lambda2_floor_shadow(plotter, surface, x, y, z, floor=None):
                      smooth_shading=False, show_scalar_bar=False)
 
 
-def _isentrope_levels(grid, n=ISENTROPE_COUNT, pct=ISENTROPE_PCT):
+def _isentrope_levels(grid, n=ISENTROPE_COUNT, pct=ISENTROPE_PCT, spacing_m=None):
     """Evenly spaced theta (isentrope) levels over the cube's theta range (percentile-clipped), or with
-    ISENTROPE_SPACING_M the horizontal-mean theta at every ISENTROPE_SPACING_M of height."""
+    a spacing (spacing_m, else ISENTROPE_SPACING_M) the horizontal-mean theta at every spacing of height."""
     if "theta" not in grid.point_data:
         return None
-    if ISENTROPE_SPACING_M:
+    spacing_m = ISENTROPE_SPACING_M if spacing_m is None else spacing_m
+    if spacing_m:
         shape = tuple(grid.dimensions)[::-1]
         heights = np.asarray(grid.points[:, 2], dtype=float).reshape(shape)
         levels = level_mean_profile(np.asarray(grid.point_data["theta"], dtype=float).reshape(shape), heights,
-                                    np.arange(np.nanmin(heights), np.nanmax(heights), ISENTROPE_SPACING_M)[1:])
+                                    np.arange(np.nanmin(heights), np.nanmax(heights), spacing_m)[1:])
         return levels[np.isfinite(levels)]
     th = np.asarray(grid.point_data["theta"], dtype=float)
     th = th[np.isfinite(th)]
@@ -1154,7 +1157,8 @@ def add_isentropes_on_slice(plotter, face, theta_levels):
 
 
 def add_field_backdrop(plotter, grid, x, y, z, scalar, cmap, clim, isentropes=True, floor=False,
-                       lambda2_surface=None, slice_level=None, removed_corner=QUARTER_CUT_REMOVED_CORNER):
+                       lambda2_surface=None, slice_level=None, removed_corner=QUARTER_CUT_REMOVED_CORNER,
+                       isentrope_spacing_m=None):
     """Draw `scalar` on the cube's two far vertical walls (a yz wall and an xz wall) — optionally the
     floor too — with isentropes (theta contours) overlaid on the vertical walls as a background aid
     to reading the 3D wave/breaking structure. If `lambda2_surface` is given, its intersection with
@@ -1170,7 +1174,8 @@ def add_field_backdrop(plotter, grid, x, y, z, scalar, cmap, clim, isentropes=Tr
     x_back = (xmin + ex) if "xmax" in removed_corner else (xmax - ex)
     y_back = (ymax - ey) if "ymin" in removed_corner else (ymin + ey)
     wall_specs = [("x", (x_back, yc, zc)), ("y", (xc, y_back, zc))]
-    theta_levels = _isentrope_levels(grid) if (isentropes and SHOW_WALL_ISENTROPES) else None
+    theta_levels = (_isentrope_levels(grid, spacing_m=isentrope_spacing_m)
+                    if (isentropes and SHOW_WALL_ISENTROPES) else None)
     for normal, origin in wall_specs:
         face = grid.slice(normal=normal, origin=origin)
         if face is None or face.n_points == 0:
