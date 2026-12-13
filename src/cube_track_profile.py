@@ -51,6 +51,7 @@ from scipy import ndimage
 import cmaps
 import cube_track as ct
 import plt_helper
+from pathlib import Path
 
 # Tracking: TWO kernels of ONE field on every profile level, one color each (used consistently in
 # panels a/b/d/e/f). PROFILE_TRACK_FIELD selects the field (CLI --field overrides): "w" = |w|
@@ -1107,7 +1108,7 @@ def run_animation(simulation_name, cube_index=0, render_all=True):
     state, time_indices = build_state(simulation_name, cube_index)
 
     tag = "" if PROFILE_TRACK_FIELD == "w" else f"_{PROFILE_TRACK_FIELD}"
-    out_dir = ct.ANIMATION_ROOT / f"cube_trackprof_cube{int(cube_index)}{tag}_{simulation_name}"
+    out_dir = Path(plt_helper.post_dir(simulation_name, f"cube_trackprof_cube{int(cube_index)}{tag}_{simulation_name}"))
     frames_dir = ct.clear_frame_directory(out_dir)
     state["frames_dir"] = str(frames_dir)
     outfile = out_dir / f"{out_dir.name}.mp4"

@@ -20,7 +20,7 @@ documents its own usage in its header. Logs go to `mapy/plot_logs/`.
 | `rsgw_pmap.sh` | `src/cube_sgw.py` | generation of secondary gravity waves from a 10 s cube: vortex tubes with w on the y = 0 wall, w series and curtain at one column, zonal momentum flux section and series (`rsgw_pmap.sh SIM [CUBE] [notest] [--tlim=START,STOP] [--hour=H]`) |
 | `rbuild_background3d.sh` | `src/envs-and-dems/build_background_3d.py` | ERA5+JAWARA → PMAP nest input files |
 | `rera5_process.sh` | `src/envs-and-dems/download_era5_ml.py process` | ERA5 model-level → height interpolation |
-| `rnest_pmap.sh` | `pmaputils.preprocessing.nesting` (external pmap-utils package) | big-brother cube → little-brother BC input files |
+| `rnest_pmap.sh` | `pmaputils.preprocessing.nesting` (external pmap-utils package) | a child run's boundary library, initial-condition files and config block from a parent run's cube, written to the child's `inputs/` folder (`rnest_pmap.sh PARENT_SIM CHILD_SIM CUBE DT [--anchor ISO] [--t0 ISO --t1 ISO] [--ic-at "ISO …"] [--config FILE] [--complevel N] [--workers N]`) |
 
 ## Porting to another HPC system (e.g. JUPITER)
 

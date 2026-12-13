@@ -48,13 +48,13 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 
 import lidar_obs_model_compare as base
+import plt_helper
 
 plt.style.use(str(Path(__file__).resolve().parent / "latex_default.mplstyle"))
 
 # base.MODEL_SIM defaults to the old darwin_240718_400m_r1 run; override to the current production run
 # (or pass a jobname as argv[1]) so the ensemble stats match the compare / cube-animation figures.
 MODEL_SIM = sys.argv[1] if len(sys.argv) > 1 else "darwin_240718_400m_coralT_ifs_wcoast"
-MODEL_ROOT = base.MODEL_ROOT
 THETA_NAME = base.THETA_NAME
 EXNER_NAME = base.EXNER_NAME
 OUTPUT_DIR = base.OUTPUT_DIR
@@ -125,7 +125,7 @@ def load_cube_lidar_ensemble(cube_index, altitudes):
     resolution, smoothed, then sampled at `altitudes`. T' = T - horizontal mean over the whole cube at
     each (z, t); every STRIDE-th column is kept. Returns (tprime[ncol, nz, nt], times, z_m, grid).
     """
-    path = MODEL_ROOT / MODEL_SIM / f"cube_{cube_index}.nc"
+    path = Path(plt_helper.run_dir(MODEL_SIM)) / f"cube_{cube_index}.nc"
     ds = xr.open_dataset(path, decode_times=False)
 
     z = np.asarray(ds["z"].values, dtype=float)

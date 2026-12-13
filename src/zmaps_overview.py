@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 
 import cmaps
 import plt_helper
-from dyn_overview import (FIG_DPI, FPS, OUTBASE, fixed_pressure_levels, km_label, nearest_index, open_slices,
+from dyn_overview import (FIG_DPI, FPS, fixed_pressure_levels, km_label, nearest_index, open_slices,
                           panel_label, panel_letter, plot_tprime_map, render_records, run_settings, surface_height,
                           terrain_following, tprime_scale, utc_stamp, vertical_wind_scale, with_retries)
 
@@ -100,8 +100,7 @@ def main():
     sim = sys.argv[1]
     full = "notest" in sys.argv[2:]
     region = next((a.split("=", 1)[1] for a in sys.argv[2:] if a.startswith("--region=")), None)
-    outdir = f"{OUTBASE}/zmaps_w_t_{sim}"
-    os.makedirs(outdir, exist_ok=True)
+    outdir = plt_helper.post_dir(sim, f"zmaps_w_t_{sim}")
 
     S = zmaps_settings(sim, parse_levels(sys.argv[2:]), region)
     print(f"[i] levels {[km_label(z) for z in S.z_rows_m]} km (z indices {list(S.kz_rows)}); T' high-pass "

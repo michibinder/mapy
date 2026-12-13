@@ -35,11 +35,7 @@ import cmaps, plt_helper, filter
 
 """Config"""
 ON_JUPITER = os.path.isdir("/e/project1/gwturb")
-data_folder = "/e/scratch/gwturb/binder5" if ON_JUPITER else "/scratch/b/b309199"
-# data_folder = "/work/bd0620/b309199/patagonia"
-# data_folder = "/work/bd0620/b309199/scratch"
 pbar_interval = 5 # %
-animation_folder = "../data/pmap-animations"
 
 VERTICAL_CUTOFF = filter.LIDAR_BWF_CUTOFF_KM # km (LAMBDA_CUT)
 TEMPORAL_CUTOFF = 8*60 # min (TAU_CUT)
@@ -1152,8 +1148,8 @@ if __name__ == '__main__':
 
     var = sys.argv[1]
     simulation_arg = sys.argv[2]
-    fpath = simulation_arg if os.path.isdir(simulation_arg) else os.path.join(data_folder, simulation_arg)
-    simulation = os.path.basename(os.path.normpath(fpath))
+    fpath = plt_helper.run_dir(simulation_arg)
+    simulation = plt_helper.run_name(fpath)
     cube_rects = get_cube_footprints(fpath)
     print(f"[i]  Output-cube footprints: {[(r[4], round(r[0]), round(r[1]), round(r[2]), round(r[3])) for r in cube_rects]}")
     inventory = plt_helper.get_slice_inventory(fpath)
@@ -1239,7 +1235,7 @@ if __name__ == '__main__':
     if section_var and PRESETS.get(var, PRESETS["over"])["layout"] != "full":
         raise SystemExit(f"--secvar={section_var} needs a preset with the full layout, got '{var}'")
     suffix = output_suffix(ykm, xkm, product, tlim, lidar_ref, speed_ms, logscale, section_var, lidar_hp_km)
-    image_folder = os.path.join(animation_folder, f"slc_lid_{var}{suffix}_{simulation}")
+    image_folder = plt_helper.post_dir(fpath, f"slc_lid_{var}{suffix}_{simulation}")
     # shutil.rmtree(image_folder, ignore_errors=True)
     if os.path.isdir(image_folder):
         for png_file in glob.glob(os.path.join(image_folder, "*.png")):

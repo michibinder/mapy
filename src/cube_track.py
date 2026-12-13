@@ -69,10 +69,6 @@ from scipy.ndimage import gaussian_filter, label as nd_label
 tp.quiet()
 
 
-ON_JUPITER = Path("/e/project1/gwturb").is_dir()
-DATA_ROOT = Path("/e/scratch/gwturb/binder5") if ON_JUPITER else Path("/scratch/b/b309199")
-ANIMATION_ROOT = (Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")) / "mapy/data/pmap-animations"
-
 TIME_NAME = "time"
 Z_NAME = "z"
 Y_NAME = "y"
@@ -276,7 +272,7 @@ def list_available_cubes(sim_dir: Path):
 
 def resolve_nc_path(simulation_name: str, cube_index: int = 0) -> Path:
     simulation_name = os.path.basename(os.path.normpath(simulation_name))
-    sim_dir = DATA_ROOT / simulation_name
+    sim_dir = Path(plt_helper.run_dir(simulation_name))
     candidate = sim_dir / f"cube_{int(cube_index)}.nc"
     if candidate.exists():
         return candidate
@@ -1100,7 +1096,7 @@ def run_animation(simulation_name, cube_index=0, render_all=True):
     simulation_name = os.path.basename(os.path.normpath(simulation_name))
     state, time_indices = build_state(simulation_name, cube_index)
 
-    out_dir = ANIMATION_ROOT / f"cube_track_cube{int(cube_index)}_{simulation_name}"
+    out_dir = Path(plt_helper.post_dir(simulation_name, f"cube_track_cube{int(cube_index)}_{simulation_name}"))
     frames_dir = clear_frame_directory(out_dir)
     state["frames_dir"] = str(frames_dir)
     outfile = out_dir / f"{out_dir.name}.mp4"
@@ -1151,7 +1147,7 @@ def run_animation(simulation_name, cube_index=0, render_all=True):
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Track vortex features in a PMAP cube slice.")
-    parser.add_argument("simulation", help="simulation jobname (scratch dir under /scratch/b/b309199)")
+    parser.add_argument("simulation", help="simulation jobname (run folder)")
     parser.add_argument("notest", nargs="?", default=None,
                         help="'notest' renders the full animation; omit for a single test frame")
     parser.add_argument("--cube", type=int, default=0, help="cube index -> cube_<CUBE>.nc")

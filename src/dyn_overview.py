@@ -202,10 +202,7 @@ SURFACE_PANEL_W_IN = 5.0
 SURFACE_LAYOUT_PADS = {"w_pad": 0.02, "h_pad": 0.02, "wspace": 0.02, "hspace": 0.02}
 
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
-RUNDIR = "/e/scratch/gwturb/binder5" if ON_JUPITER else "/scratch/b/b309199"
 MAPY_DATA = ("/e/project1/gwturb/binder5" if ON_JUPITER else "/work/bd0620/b309199") + "/mapy/data"
-OUTBASE = f"{MAPY_DATA}/pmap-animations"
-FIGBASE = f"{MAPY_DATA}/figures"
 
 G, RD, CP, P0 = 9.80616, 287.05, 1004.0, 1.0e5
 
@@ -291,7 +288,7 @@ def region_key(sim, region=None):
     prefix = sim.split("_")[0]
     if prefix in REGIONS:
         return prefix
-    return "flight" if os.path.exists(f"{RUNDIR}/{sim}/track.nc") else "default"
+    return "flight" if os.path.exists(f"{plt_helper.run_dir(sim)}/track.nc") else "default"
 
 
 def region_settings(sim, region=None):
@@ -323,7 +320,7 @@ def render_records(render, args, nproc):
 
 
 def open_slices(sim):
-    d = f"{RUNDIR}/{sim}"
+    d = plt_helper.run_dir(sim)
     dsz = xr.open_dataset(f"{d}/slices_z.nc", decode_times=False)
     dsy = xr.open_dataset(f"{d}/slices_y.nc", decode_times=False)
     dsx = xr.open_dataset(f"{d}/slices_x.nc", decode_times=False)
@@ -578,7 +575,7 @@ def lidar_curtain(sim, x_m, y_m, z0_m, records, variant="t"):
 def read_flight_track(sim, variant):
     """The run's track.nc (plt_helper.read_track, profiles of TKE for variant tke, else temperature); stops with a
     message when the run has none."""
-    path = f"{RUNDIR}/{sim}/track.nc"
+    path = f"{plt_helper.run_dir(sim)}/track.nc"
     if not os.path.exists(path):
         sys.exit(f"[x] {sim} has no track.nc: the track curtain and the flight sections need the track output")
     return plt_helper.read_track(path, "tke" if variant == "tke" else "temperature")
@@ -597,7 +594,7 @@ def track_curtain(S, variant, track):
 def sim_reftime(sim):
     """UTC of model_time 0 from the run's config snapshot (`reftime`, the same value
     PMAP stamps into the output time units). None if the yml predates the entry."""
-    for f in sorted(glob.glob(f"{RUNDIR}/{sim}/*.yml")):
+    for f in sorted(glob.glob(f"{plt_helper.run_dir(sim)}/*.yml")):
         try:
             c = yaml.safe_load(open(f))
         except Exception:
@@ -610,7 +607,7 @@ def sim_reftime(sim):
 
 def sponge_params(sim):
     """Absorber widths [m] from the run's config snapshot (any yml in the run dir)."""
-    for f in sorted(glob.glob(f"{RUNDIR}/{sim}/*.yml")):
+    for f in sorted(glob.glob(f"{plt_helper.run_dir(sim)}/*.yml")):
         try:
             c = yaml.safe_load(open(f))
         except Exception:
@@ -664,7 +661,7 @@ def cube_footprints(sim):
     """Footprints of the run's cube outputs; tolerates partial/corrupt files (e.g. a
     cube_N.tmp.nc left behind by an aborted run)."""
     rects = []
-    for f in sorted(glob.glob(f"{RUNDIR}/{sim}/cube_[0-9]*.nc")):
+    for f in sorted(glob.glob(f"{plt_helper.run_dir(sim)}/cube_[0-9]*.nc")):
         if ".tmp" in os.path.basename(f):
             continue
         try:
@@ -706,7 +703,7 @@ def plot_speed_map(ax, dsz, it, kz, lev, cmap, terr, barbcolor, S, barb_kz=None,
 
 def common_records(sim, datasets):
     """Complete records of each slice file (z, y, x order) up to the last model time all three hold."""
-    recs = [plt_helper.complete_records(f"{RUNDIR}/{sim}/slices_{k}.nc", ds.time.values)
+    recs = [plt_helper.complete_records(f"{plt_helper.run_dir(sim)}/slices_{k}.nc", ds.time.values)
             for k, ds in zip("zyx", datasets)]
     if min(r.size for r in recs) < 2:
         raise ValueError(f"{sim}: a slice file holds fewer than 2 complete records; try again later")
@@ -1037,8 +1034,7 @@ def main():
     variant = next((v for v in VARIANTS if v in sys.argv[2:]), "t")
     mode = "tprime" if "tprime" in sys.argv[2:] else "wind"
     region, lidar, sections, maps, map_levels, wind_levels = parse_options(sys.argv[2:])
-    outdir = f"{OUTBASE}/{output_name(sim, variant, mode, region, lidar, sections, maps, map_levels, wind_levels)}"
-    os.makedirs(outdir, exist_ok=True)
+    outdir = plt_helper.post_dir(sim, output_name(sim, variant, mode, region, lidar, sections, maps, map_levels, wind_levels))
 
     S = with_retries(run_settings, sim, variant, region, (), lidar, sections, maps, map_levels, wind_levels)
     print(f"[i] T0 (UTC of model_time 0): {S.t0}", flush=True)

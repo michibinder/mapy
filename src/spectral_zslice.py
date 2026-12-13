@@ -45,13 +45,13 @@ BOX_KM     = 200                  # half-width of the +-BOX_KM analysis rectangl
 XLIM_KM    = (20, 400)            # panel-d wavelength axis (linear), extended toward the data limit
 YMAX_LINY  = 120                  # fixed panel-d y-limit (shared across time steps for comparison; sharp 1D transect spikes may clip)
 PCT        = (25, 75)             # radial-band percentiles across azimuthal sectors
-OUTDIR     = '/work/bd0620/b309199/mapy/data/figures'
+OUTDIR     = plt_helper.post_dir(SIM)
 
 CMAP_W = cmaps.get_w_cmap()
 CLEV_W, CLEV_W_LABELS = plt_helper.get_colormap_bins_and_labels(max_level=32)   # power-of-2 (log) bins; w std~4 m/s
 
 # ----------------------------------------------------------------------------- load
-ds = xr.open_dataset(f"/scratch/b/b309199/{SIM}/slices_z.nc")
+ds = xr.open_dataset(f"{plt_helper.run_dir(SIM)}/slices_z.nc")
 x  = ds.x.values.astype(float)
 y  = ds.y.values.astype(float)
 dx = float(x[1] - x[0])
@@ -80,7 +80,7 @@ w_high = w - w_low
 def _sponge_box():
     """Interior box = domain minus the absorber (sponge) widths, read from the run config."""
     import re
-    cfg = open(f"/scratch/b/b309199/{SIM}/config.yml").read()
+    cfg = open(f"{plt_helper.run_dir(SIM)}/config.yml").read()
 
     def num(k, d=0.0):
         m = re.search(rf'{k}:\s*([\d.eE+-]+)', cfg)

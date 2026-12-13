@@ -18,7 +18,7 @@ from matplotlib.ticker import MultipleLocator
 from cmcrameri import cm as cmc
 
 import plt_helper
-from dyn_overview import (BOX_CIR, BOX_RND, DEFAULT_T0_UTC, OUTBASE, RUNDIR, map_pressure,
+from dyn_overview import (BOX_CIR, BOX_RND, DEFAULT_T0_UTC, map_pressure,
                           nearest_index, pressure_hpa, shade_sponges_map, sim_reftime, sponge_params,
                           static_field, terrain_following, utc_of, with_retries)
 
@@ -112,7 +112,7 @@ def region_entry(sim, region=None):
 
 def run_config(sim):
     """The run's config snapshot <rundir>/config.yml."""
-    with open(f"{RUNDIR}/{sim}/config.yml") as f:
+    with open(f"{plt_helper.run_dir(sim)}/config.yml") as f:
         return yaml.safe_load(f)
 
 
@@ -263,7 +263,7 @@ def run_settings(sim, region=None):
     cfg = run_config(sim)
     files = input_files(str(cfg["time_dependent_bc"]["input_directory"]).strip())
     file_times, input_dt = input_schedule(cfg, len(files))
-    slices = f"{RUNDIR}/{sim}/slices_z.nc"
+    slices = f"{plt_helper.run_dir(sim)}/slices_z.nc"
     with xr.open_dataset(slices, decode_times=False) as dsz:
         times = dsz.time.values.astype("float64")
         records = plt_helper.complete_records(slices, times)
@@ -431,8 +431,7 @@ def main():
     full = "notest" in sys.argv[2:]
     region = next((a.split("=", 1)[1] for a in sys.argv[2:] if a.startswith("--region=")), None)
     tag = "" if region is None else f"_{region}"
-    outdir = f"{OUTBASE}/input_levels{tag}_{sim}"
-    os.makedirs(outdir, exist_ok=True)
+    outdir = plt_helper.post_dir(sim, f"input_levels{tag}_{sim}")
     S = with_retries(run_settings, sim, region)
     sp = S.sponge
     print(f"[i] {sim}: {len(S.files)} input files every {S.input_dt:.0f} s from t = {S.file_times[0]:.0f} s, "

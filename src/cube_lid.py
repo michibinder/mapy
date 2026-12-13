@@ -55,9 +55,6 @@ pv.global_theme.allow_empty_mesh = True
 pv.OFF_SCREEN = True
 
 
-ON_JUPITER = Path("/e/project1/gwturb").is_dir()
-DATA_ROOT = Path("/e/scratch/gwturb/binder5") if ON_JUPITER else Path("/scratch/b/b309199")
-ANIMATION_ROOT = (Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")) / "mapy/data/pmap-animations"
 REFERENCE_PRESSURE_PA = 100000.0
 RD = 287.05
 CP = 1004.0
@@ -2013,7 +2010,7 @@ def list_available_cubes(sim_dir: Path):
 def resolve_nc_path(simulation_name: str, cube_index: int = 0) -> Path:
     """Locate ``cube_<cube_index>.nc`` for a run (falling back to a legacy ``cube.nc``)."""
     simulation_name = os.path.basename(os.path.normpath(simulation_name))
-    sim_dir = DATA_ROOT / simulation_name
+    sim_dir = Path(plt_helper.run_dir(simulation_name))
     candidate = sim_dir / f"cube_{int(cube_index)}.nc"
     if candidate.exists():
         return candidate
@@ -2196,7 +2193,7 @@ def run_animation(simulation_name: str, cube_index: int = 0, render_all: bool = 
 
     prepared = prepare_worker_config(nc_path)
     ds = prepared["ds"]
-    out_dir = ANIMATION_ROOT / f"cube_lid_cube{int(cube_index)}_{simulation_name}"
+    out_dir = Path(plt_helper.post_dir(simulation_name, f"cube_lid_cube{int(cube_index)}_{simulation_name}"))
     out_dir.mkdir(parents=True, exist_ok=True)
     frames_dir = clear_frame_directory(out_dir)
     outfile = out_dir / f"{out_dir.name}.mp4"
@@ -2260,7 +2257,7 @@ def run_animation(simulation_name: str, cube_index: int = 0, render_all: bool = 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Render the cube lidar multiview MP4 for one simulation.")
-    parser.add_argument("simulation_directory", help="Simulation name below /scratch/b/b309199, e.g. darwin_240718_400m_r1")
+    parser.add_argument("simulation_directory", help="Simulation name, e.g. darwin_240718_400m_r1")
     parser.add_argument("mode", nargs="?", default="test",
                         help="'notest' renders the full animation; anything else renders a single test frame")
     parser.add_argument("--cube", type=int, default=0, dest="cube_index",

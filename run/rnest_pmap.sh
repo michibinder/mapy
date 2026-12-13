@@ -1,16 +1,25 @@
 #!/bin/bash
-# Submit the pmaputils nested-BC generator (cube -> input_<N>.nc) as a CPU batch job.
-# usage: ./rnest_pmap.sh BB_SIM GRID_NC OUTDIR [CUBE] [DT_S] [LB_CONFIG] [extra nesting args...]
-#        e.g. ./rnest_pmap.sh darwin_dear_moist \
-#                 /e/scratch/gwturb/binder5/darwin_240718_800m_dummy/data_0.nc \
-#                 /e/project1/gwturb/binder5/data/nests/darwin_240718_800m_input_beta_moist \
-#                 0 600 PMAP-Snapshots/config/darwin_240718_800m_nest.yml --skip-existing
-#   BB_SIM    = big-brother simulation jobname (its scratch cube_<CUBE>.nc is the source)
-#   GRID_NC   = little-brother dummy data_0.nc (grid template)
-#   OUTDIR    = destination for input_<N>.nc files
-#   CUBE      = cube index (default 0)
-#   DT_S      = uniform output cadence [s] (default 600)
-#   LB_CONFIG = little-brother config.yml -> interior zeroing (omit or "" = full fields)
+# Submit the pmaputils nested-BC generator (boundary library + initial conditions) as a CPU batch job.
+# usage: ./rnest_pmap.sh PARENT_SIM CHILD_SIM CUBE DT [options]
+#   PARENT_SIM  parent run(s) below $SCRATCH_BASE whose cube_<CUBE>.nc is the source;
+#               a restart chain is a comma-separated list in run order: A,A_r1
+#   CHILD_SIM   child simulation; inputs go to $SCRATCH_BASE/<CHILD_SIM>/inputs/ :
+#                 inputs/input_1.nc ... input_G.nc   boundary library (interior zeroed)
+#                 inputs/ic/input_<g>_ic.nc          full initial conditions
+#                 inputs/dummy/data_0.nc + config.yml   child grid template (run of the dummy job, must exist)
+#                 inputs/child_block.txt             config block of the child (when --t0/--t1 given)
+#   CUBE        cube index (cube_<CUBE>.nc)
+#   DT          fixed global output cadence [s]
+# options (any order after DT):
+#   --anchor ISO     global grid anchor (default: first covered cube time). Give the same value on every
+#                    regeneration, else the file numbering changes.
+#   --t0 ISO --t1 ISO  restrict the library to a window; also the window of child_block.txt
+#   --ic-at "ISO ISO"  times of the full initial-condition files (quote the list)
+#   --config FILE    child config for the absorber geometry (default: inputs/dummy/config.yml)
+#   --complevel N    zlib level (default 1)
+#   --workers N      snapshot worker processes (default 96, one Numba thread each)
+#   any other option is passed on to `nesting library` and `nesting ic` unchanged
+# env: PMAPUTILS_SRC=<checkout> puts that pmaputils in front of the installed one (testing a branch)
 
 # --- site detection: Levante (DKRZ) vs JUPITER (JSC) -------------------------
 if [ -d /e/project1/gwturb ]; then                      # JUPITER
@@ -28,34 +37,56 @@ else                                                    # Levante
     SCRATCH_BASE=/scratch/b/$USER
     SB_PARTITION=compute
     SB_ACCOUNT=bd0620
-    SB_MODULES=":"   # Levante post-venv (conda) is self-contained
+    SB_MODULES=":"
 fi
-NEST_VENV=$VENV
 LOGDIR=$MAPY_ROOT/plot_logs
 # -----------------------------------------------------------------------------
 
-if [ "$#" -lt 3 ]; then
-    echo "Usage: $0 BB_SIM GRID_NC OUTDIR [CUBE] [DT_S] [LB_CONFIG] [extra args...]" >&2
+if [ "$#" -lt 4 ]; then
+    sed -n 2,26p "$0" | sed 's/^# \{0,1\}//' >&2
     exit 1
 fi
-BB_SIM=$1
-GRID_NC=$2
-OUTDIR=$3
-CUBE=${4:-0}
-DT_S=${5:-600}
-LB_CONFIG=${6:-}
-shift $(( $# > 6 ? 6 : $# ))
-EXTRA_ARGS="$@"
+PARENT_SIM=$1; CHILD_SIM=$2; CUBE=$3; DT_S=$4; shift 4
 
-CUBE_NC=$SCRATCH_BASE/$BB_SIM/cube_${CUBE}.nc
-CONFIG_ARG=""
-if [ -n "$LB_CONFIG" ]; then CONFIG_ARG="--config $LB_CONFIG"; fi
+ANCHOR=""; T0=""; T1=""; IC_AT=""; LB_CONFIG=""; COMPLEVEL=1; WORKERS=96; EXTRA=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --anchor)    ANCHOR=$2; shift 2;;
+        --t0)        T0=$2; shift 2;;
+        --t1)        T1=$2; shift 2;;
+        --ic-at)     IC_AT=$2; shift 2;;
+        --config)    LB_CONFIG=$2; shift 2;;
+        --complevel) COMPLEVEL=$2; shift 2;;
+        --workers)   WORKERS=$2; shift 2;;
+        *)           EXTRA+=("$1"); shift;;
+    esac
+done
 
-mkdir -p "$LOGDIR"
+CHILD_DIR=$SCRATCH_BASE/$CHILD_SIM
+INPUTS=$CHILD_DIR/inputs
+GRID=$INPUTS/dummy/data_0.nc
+[ -n "$LB_CONFIG" ] || LB_CONFIG=$INPUTS/dummy/config.yml
+[ -f "$GRID" ] || { echo "child grid template missing: $GRID" >&2; exit 1; }
+[ -f "$LB_CONFIG" ] || { echo "child config missing: $LB_CONFIG" >&2; exit 1; }
 
-sbatch <<EOF
+SEGMENTS=""
+for p in ${PARENT_SIM//,/ }; do
+    c=$SCRATCH_BASE/$p/cube_${CUBE}.nc
+    [ -f "$c" ] || { echo "cube missing: $c" >&2; exit 1; }
+    SEGMENTS="$SEGMENTS $c"
+done
+
+COMMON="--segments$SEGMENTS --grid $GRID --dt $DT_S --workers $WORKERS --numba-threads 1 --complevel $COMPLEVEL --skip-existing"
+[ -n "$ANCHOR" ] && COMMON="$COMMON --anchor $ANCHOR"
+WINDOW=""; [ -n "$T0" ] && WINDOW="--t0 $T0"; [ -n "$T1" ] && WINDOW="$WINDOW --t1 $T1"
+PYPATH=""; [ -n "$PMAPUTILS_SRC" ] && PYPATH="export PYTHONPATH=$PMAPUTILS_SRC:\$PYTHONPATH"
+
+mkdir -p "$LOGDIR" "$INPUTS"
+lfs setstripe -c 4 -S 4M "$INPUTS" 2>/dev/null || true
+
+sbatch <<SBATCH
 #!/bin/bash
-#SBATCH --job-name=nest_${BB_SIM}_c${CUBE}
+#SBATCH --job-name=nest_${CHILD_SIM}
 #SBATCH --partition=$SB_PARTITION
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -63,12 +94,22 @@ sbatch <<EOF
 #SBATCH --mem=240G
 #SBATCH --time=04:00:00
 #SBATCH --account=$SB_ACCOUNT
-#SBATCH --output=$LOGDIR/nest_${BB_SIM}_c${CUBE}_%j.out
-#SBATCH --error=$LOGDIR/nest_${BB_SIM}_c${CUBE}_%j.out
+#SBATCH --output=$LOGDIR/nest_${CHILD_SIM}_%j.out
+#SBATCH --error=$LOGDIR/nest_${CHILD_SIM}_%j.out
 
 set -e
 $SB_MODULES
-$NEST_VENV/bin/python -m pmaputils.preprocessing.nesting \\
-    $CUBE_NC $GRID_NC $OUTDIR \\
-    --dt $DT_S --workers 8 $CONFIG_ARG $EXTRA_ARGS
-EOF
+$PYPATH
+export NUMBA_CACHE_DIR=$SCRATCH_BASE/.numba_cache
+export PMAP_NESTING_CHUNK_X=\${PMAP_NESTING_CHUNK_X:-48}
+mkdir -p \$NUMBA_CACHE_DIR
+NEST="$VENV/bin/python -m pmaputils.preprocessing.nesting"
+
+\$NEST library $COMMON --out $INPUTS --config $LB_CONFIG $WINDOW ${EXTRA[@]}
+if [ -n "$IC_AT" ]; then
+    \$NEST ic $COMMON --out $INPUTS/ic --at $IC_AT ${EXTRA[@]}
+fi
+if [ -n "$T0" ] && [ -n "$T1" ]; then
+    \$NEST report --dt $DT_S ${ANCHOR:+--anchor $ANCHOR} --t0 $T0 --t1 $T1 --library-dir $INPUTS --ic-dir $INPUTS/ic | tee $INPUTS/child_block.txt
+fi
+SBATCH

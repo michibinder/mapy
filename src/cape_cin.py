@@ -19,7 +19,7 @@ from matplotlib.colors import BoundaryNorm
 from cmcrameri import cm as cmc
 
 import plt_helper
-from dyn_overview import (CP, DEFAULT_T0_UTC, FIGBASE, G, PRESSURE_SMOOTH_CELLS, RD, RUNDIR, SURFACE_LAYOUT_PADS,
+from dyn_overview import (CP, DEFAULT_T0_UTC, G, PRESSURE_SMOOTH_CELLS, RD, SURFACE_LAYOUT_PADS,
                           SURFACE_PANEL_W_IN, draw_surface_marks, panel_label, panel_letter, pressure_hpa, sim_reftime,
                           sponge_params, utc_of, with_retries)
 
@@ -283,7 +283,7 @@ def plot_file(path, fields, time_s, S, outpng):
 
 def data_files(sim, records):
     """Paths of the run's data_<N>.nc files (all, or the records given), ascending in N."""
-    paths = sorted(glob.glob(f"{RUNDIR}/{sim}/data_[0-9]*.nc"), key=lambda f: int(re.findall(r"data_(\d+)\.nc", f)[0]))
+    paths = sorted(glob.glob(f"{plt_helper.run_dir(sim)}/data_[0-9]*.nc"), key=lambda f: int(re.findall(r"data_(\d+)\.nc", f)[0]))
     return [f for f in paths if not records or int(re.findall(r"data_(\d+)\.nc", f)[0]) in records]
 
 
@@ -292,8 +292,7 @@ def main():
     sim = sys.argv[1]
     records = {int(a) for a in sys.argv[2:]}
     S = SimpleNamespace(t0=sim_reftime(sim) or DEFAULT_T0_UTC, sponge=sponge_params(sim))
-    outdir = f"{FIGBASE}/cape_cin_{sim}"
-    os.makedirs(outdir, exist_ok=True)
+    outdir = plt_helper.post_dir(sim)
     for path in data_files(sim, records):
         fields, time_s = with_retries(file_fields, path)
         stem = f"{outdir}/cape_cin_t{str(utc_of(S, time_s))[11:16].replace(':', '')}utc_{sim}"

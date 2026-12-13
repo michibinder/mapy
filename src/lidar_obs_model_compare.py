@@ -43,7 +43,6 @@ import plt_helper
 # site detection: JUPITER (JSC) vs Levante (DKRZ)
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
 _WORK = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
-MODEL_ROOT = Path("/e/scratch/gwturb/binder5") if ON_JUPITER else Path("/scratch/b/b309199")
 
 plt.style.use(str(_WORK / "mapy/src/latex_default.mplstyle"))
 
@@ -184,7 +183,7 @@ def find_lidar_column(cube_index, zband=SEARCH_ZBAND_M):
     window, which gives a fast ~3 min swing its full amplitude but truncates a slow ~12 min drift;
     (3) amplitude — maximised as the tie-breaker among warm columns. Window = last hour of cube data.
     """
-    path = MODEL_ROOT / MODEL_SIM / f"cube_{cube_index}.nc"
+    path = Path(plt_helper.run_dir(MODEL_SIM)) / f"cube_{cube_index}.nc"
     ds = xr.open_dataset(path, decode_times=False)
     x = np.asarray(ds["x"].values, dtype=float)
     y = np.asarray(ds["y"].values, dtype=float)
@@ -221,7 +220,7 @@ def load_model_lidar(cube_index, lidar_xy):
     height grid (m) and a (time, z) temperature field, restricted to the run after
     ``MODEL_TIME_OFFSET_MIN``.
     """
-    path = MODEL_ROOT / MODEL_SIM / f"cube_{cube_index}.nc"
+    path = Path(plt_helper.run_dir(MODEL_SIM)) / f"cube_{cube_index}.nc"
     ds = xr.open_dataset(path, decode_times=False)
 
     x = np.asarray(ds["x"].values, dtype=float)

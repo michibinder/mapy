@@ -19,7 +19,7 @@ import airglow_cameras as ac
 import plt_helper
 import satellite_maps as sm
 import satellite_tb as st
-from dyn_overview import FPS, OUTBASE, RUNDIR, draw_flight_marks, render_records, sim_reftime, utc_of, utc_stamp
+from dyn_overview import FPS, draw_flight_marks, render_records, sim_reftime, utc_of, utc_stamp
 from weather_map import (CLOUD_LABEL, CLOUD_TICKS_KM, PRECIP_LABEL, PRECIP_TICKS, WEATHER_LABEL, clean, draw_weather,
                          missing_fields, model_time_of, weather_settings)
 
@@ -121,7 +121,7 @@ def cloud_edges(items, path, times, records, x, y):
 def flight_track(sim):
     """Flown track of the run's track.nc for dyn_overview.draw_flight_marks (trk_t [s], trk_x, trk_y [m], trk_dt), or
     None for a run without one."""
-    path = f"{RUNDIR}/{sim}/{TRACK_FILE}"
+    path = f"{plt_helper.run_dir(sim)}/{TRACK_FILE}"
     if not os.path.exists(path):
         return None
     track = plt_helper.read_track(path)
@@ -164,7 +164,7 @@ def parse_options(argv):
 
 def check_run(sim):
     """Path of the run's slices_z.nc; stops when the run, its config or a 2D field (MODEL_FIELD, CLOUD_VAR) is missing."""
-    folder = f"{RUNDIR}/{sim}"
+    folder = f"{plt_helper.run_dir(sim)}"
     path = f"{folder}/{SLICES_FILE}"
     if not os.path.isdir(folder):
         stop(f"{sim}: no run folder {folder}")
@@ -345,15 +345,14 @@ def describe(S, items):
 
 def main():
     """satellite_clouds.py SIM [notest] [--times=HH:MM,...] [--margin=KM] [--instruments=KEY,...]: test frames into
-    OUTBASE/<name>_test, or all frames and the mp4 into OUTBASE/<name> (USAGE)."""
+    <run>/post/<name>_test, or all frames and the mp4 into <run>/post/<name> (USAGE)."""
     if len(sys.argv) < 2 or sys.argv[1].startswith("--") or sys.argv[1] == "notest":
         stop(f"usage: {USAGE}")
     sim = sys.argv[1]
     opt = parse_options(sys.argv[2:])
     S, items = settings(sim, opt)
     describe(S, items)
-    folder = f"{OUTBASE}/{S.name}" + ("" if opt.full else TEST_TAG)
-    os.makedirs(folder, exist_ok=True)
+    folder = plt_helper.post_dir(sim, S.name + ("" if opt.full else TEST_TAG))
     if opt.full:
         frames = list(S.records)
         plt_helper.clear_pngs(folder)

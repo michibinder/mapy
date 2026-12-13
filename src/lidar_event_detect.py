@@ -65,6 +65,7 @@ import matplotlib.pyplot as plt
 
 import coral_epot
 import lidar_obs_model_compare as base
+import plt_helper
 
 plt.style.use(str(Path(__file__).resolve().parent / "latex_default.mplstyle"))
 
@@ -82,7 +83,6 @@ DETECT_MODE = next((_MODE_KEYWORDS[a] for a in sys.argv[1:] if a in _MODE_KEYWOR
 ARGS = [a for a in sys.argv[1:] if a not in _MODE_KEYWORDS]
 
 MODEL_SIM = ARGS[0] if len(ARGS) > 0 else "darwin_240718_400m_coralT_ifs_wcoast"
-MODEL_ROOT = base.MODEL_ROOT
 OUTPUT_DIR = base.OUTPUT_DIR
 THETA_NAME = base.THETA_NAME
 EXNER_NAME = base.EXNER_NAME
@@ -195,7 +195,7 @@ def load_cube_band(cube_index):
     alongside T' (the curtain plots T like a real lidar quicklook).
     Returns (temp_abs[ncol, nt, nz], tprime[ncol, nt, nz], times, z_m, col_xy_km[ncol, 2]).
     """
-    path = MODEL_ROOT / MODEL_SIM / f"cube_{cube_index}.nc"
+    path = Path(plt_helper.run_dir(MODEL_SIM)) / f"cube_{cube_index}.nc"
     ds = xr.open_dataset(path, decode_times=False)
 
     z = np.asarray(ds["z"].values, dtype=float)

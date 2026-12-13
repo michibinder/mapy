@@ -30,8 +30,8 @@ import plt_helper
 from plt_helper import heading_deg, track_index
 from oh_cameras import (AIRCRAFT_FONTSIZE_MAP, CAMERA_NX, CAMERA_NY, CAMERA_STYLE, ICON_HALO_LW, OH_COAST_STYLE,
                         OH_TRACK_STYLE, body_axes, pixel_directions, pixel_grid)
-from dyn_overview import (BARB_COLOR, FIG_DPI, OUTBASE, WIND_CMAP, WIND_LABEL, map_pressure,
-                          tprime_plane, RUNDIR, km_label, nearest_index, open_slices, plain_level_index,
+from dyn_overview import (BARB_COLOR, FIG_DPI, WIND_CMAP, WIND_LABEL, map_pressure,
+                          tprime_plane, km_label, nearest_index, open_slices, plain_level_index,
                           plot_speed_map, plot_tprime_map, render_records, run_settings, shade_sponges_map,
                           surface_height, tprime_scale, utc_of, utc_stamp, with_retries)
 from weather_map import (CLOUD_LABEL, CLOUD_TICKS_KM, PRECIP_LABEL, PRECIP_TICKS, WEATHER_LABEL, draw_weather, model_time_of,
@@ -44,7 +44,7 @@ USAGE = ("virtual_airglow_alima.py SIM [notest] [--time=HH:MM] [--layer=KM] [--r
          "[--wind-cmap=NAME of cmaps.AVALANCHE_REPORT_SCALES] [--figure=NAME of FIGURES] [--flight=WGnn] "
          "[--weighting=side|vertical|los] [--weather[=e|d]]: test frame, or all frames the flight track covers "
          "(virtual_airglow_cameras: the frames of the measured animation) and the mp4, written to "
-         "OUTBASE/<figure>[_<weighting>][_weather]_<SIM>/ (weighting vertical or los); --weather: the weather map "
+         "<run>/post/<figure>[_<weighting>][_weather]_<SIM>/ (weighting vertical or los); --weather: the weather map "
          "(opaque cloud-top height, precipitation) replaces map e or d of the overview; the flight of virtual_airglow_cameras is "
          "the first token of SIM (WG07_pmap_800m); its layer weight lies along the line of sight for the cameras "
          "LOS_CAMERAS[weighting] when the plain slices resolve the layer (slices_resolve_layer)")
@@ -166,10 +166,10 @@ def flight_settings(sim, layer_km, region=None):
     """run_settings of the overview plus the extra map levels, the OH-layer entry, the flight track and its virtual-lidar
     temperature and T' curtains."""
     S = with_retries(run_settings, sim, "t", region, (TPRIME_LEVEL_M, UPPER_WIND_LEVEL_M))
-    track = plt_helper.read_track(f"{RUNDIR}/{sim}/track.nc", TVAR)
+    track = plt_helper.read_track(f"{plt_helper.run_dir(sim)}/track.nc", TVAR)
     S.trk_t, S.trk_x, S.trk_y, S.trk_alt, S.trk_zcr, S.trk_wind, S.trk_temp = (
         track.trk_t, track.trk_x, track.trk_y, track.trk_alt, track.trk_zcr, track.trk_wind, track.trk_profile)
-    S.trk_w = plt_helper.read_track(f"{RUNDIR}/{sim}/track.nc", WVAR).trk_profile[:S.trk_t.size]
+    S.trk_w = plt_helper.read_track(f"{plt_helper.run_dir(sim)}/track.nc", WVAR).trk_profile[:S.trk_t.size]
     track_file = track.track_file
     datasets = open_slices(sim)
     dsz = datasets[0]
@@ -229,7 +229,7 @@ def animation_records(S):
 def layer_profile(sim, layer_m):
     """Indices, heights [km] and weights of the model levels inside the OH layer as PMAP's layer output takes them:
     Gaussian x level thickness within LAYER_CUTOFF_FWHM of the centre (heights of the first column of data_0.nc)."""
-    with xr.open_dataset(f"{RUNDIR}/{sim}/data_0.nc", decode_times=False) as ds:
+    with xr.open_dataset(f"{plt_helper.run_dir(sim)}/data_0.nc", decode_times=False) as ds:
         heights = ds.zcr.isel(x=0, y=0).values.astype(float)
     zc, fwhm = layer_m
     offset = heights - zc
@@ -723,7 +723,7 @@ def track_navigation(S, proj4):
 def model_frame(S):
     """proj4 of the run's own domain and its extent [km] widened to the map aspect of the camera layout, from the
     topography file its config snapshot names."""
-    with open(f"{RUNDIR}/{S.sim}/config.yml") as f:
+    with open(f"{plt_helper.run_dir(S.sim)}/config.yml") as f:
         proj4, (x0, x1, y0, y1) = ac.topo_frame(yaml.safe_load(f)["define_orography"]["args"]["filename"])
     return proj4, ac.padded_extent(np.array([x0, x1]) * 1e3, np.array([y0, y1]) * 1e3, 0.0, ac.MAP_ASPECT)
 
@@ -850,8 +850,7 @@ def main():
                          f"most {LOS_MAX_STEP_FWHM:g} FWHM apart, in slices_z.nc of {sim}; found {len(S.los_kzs)}")
     S.los_cameras = LOS_CAMERAS[weighting] if enough else ()
     S.weighting_label = WEIGHTING_LABELS.get(weighting)
-    outdir = f"{OUTBASE}/{figure}{'' if weighting == WEIGHTINGS[0] else '_' + weighting}{'_' + WEATHER_TAG if weather else ''}_{sim}"
-    os.makedirs(outdir, exist_ok=True)
+    outdir = plt_helper.post_dir(sim, f"{figure}{'' if weighting == WEIGHTINGS[0] else '_' + weighting}{'_' + WEATHER_TAG if weather else ''}_{sim}")
     print(f"[i] layer entry {S.kz_layer} = {S.layer_m[0]/1e3:g} km, FWHM {S.layer_m[1]/1e3:g} km; curtain "
           f"{S.lid_temp.shape[0]} x {S.lid_temp.shape[1]} bins; track {S.trk_t.size} samples", flush=True)
     if figure == FIGURES[2]:

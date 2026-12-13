@@ -999,7 +999,7 @@ def main():
     notest = args.mode == "notest"
     tlim = tuple(int(v) if v else None for v in args.tlim.split(",")) if args.tlim else None
     S = resolve(simulation, nc_path)
-    out_dir = cl.ANIMATION_ROOT / f"{PLOT_NAME}_cube{args.cube}_{simulation}"
+    out_dir = Path(plt_helper.post_dir(simulation, f"{PLOT_NAME}_cube{args.cube}_{simulation}"))
     frames_dir = out_dir if notest else out_dir / "test"
     frames_dir.mkdir(parents=True, exist_ok=True)
     if notest:

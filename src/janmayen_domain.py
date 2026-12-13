@@ -19,6 +19,7 @@ from janmayen_agnesi import (BASE, DEM_FILE, DEM_READ_LONLAT, DPI, DX_M, FIG_DIR
 from build_topo_janmayen import GRIDS
 
 DEM_DIR = BASE / "mapy/data/dems"
+TOPO_DIR = BASE / "mapy/data/pmap-topos"
 DEFAULT_CASE = "janmayen"
 
 CASES = {
@@ -297,7 +298,7 @@ def make_axes(case):
 
 def plot_figure(case):
     """Two-panel domain figure: regional map (a) and the big-brother orography around the target (b)."""
-    orog, proj = bb_grid(case["grid"]["out"])
+    orog, proj = bb_grid(str(TOPO_DIR / case["grid"]["out"]))
     domain = (orog[0][0], orog[0][-1], orog[1][0], orog[1][-1])
     dem = load_dem(case["coast_dem"], case["coast_read_lonlat"], case["coast_grid_km"], case["coast_dx_m"],
                    proj)[:3]

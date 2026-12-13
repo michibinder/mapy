@@ -14,7 +14,7 @@ from matplotlib.colors import BoundaryNorm, ListedColormap
 from cmcrameri import cm as cmc
 
 import plt_helper
-from dyn_overview import (DEFAULT_T0_UTC, PRESSURE_SMOOTH_CELLS, RUNDIR, draw_surface_marks, map_pressure, sim_reftime,
+from dyn_overview import (DEFAULT_T0_UTC, PRESSURE_SMOOTH_CELLS, draw_surface_marks, map_pressure, sim_reftime,
                           sponge_params, static_field, surface_k, utc_of)
 
 FILL_LIMIT = 1.0e29
@@ -62,7 +62,7 @@ def read_fields(S, it, names=WEATHER_VARS):
 def weather_settings(sim):
     """Run-derived settings: slices_z.nc with the WEATHER_VARS, grid [km], frames, UTC origin, absorber widths and domain
     edges; stops with one line when the run lacks a field."""
-    path = f"{RUNDIR}/{sim}/{SLICES_FILE}"
+    path = f"{plt_helper.run_dir(sim)}/{SLICES_FILE}"
     missing = missing_fields(path, WEATHER_VARS)
     if missing:
         raise SystemExit(f"[x] {sim}: {SLICES_FILE} lacks the 2D fields {', '.join(missing)} of the weather map")
@@ -70,7 +70,7 @@ def weather_settings(sim):
         times = ds.time.values
         x, y = ds.x.values / 1e3, ds.y.values / 1e3
     frames = plt_helper.complete_records(path, times)
-    cfg = yaml.safe_load(open(f"{RUNDIR}/{sim}/config.yml"))
+    cfg = yaml.safe_load(open(f"{plt_helper.run_dir(sim)}/config.yml"))
     S = SimpleNamespace(sim=sim, source=path, times=times, frames=frames, x=x, y=y,
                         t0=sim_reftime(sim) or DEFAULT_T0_UTC, sponge=sponge_params(sim),
                         domain_x=np.array([cfg["xmin"], cfg["xmax"]]) / 1e3,

@@ -43,6 +43,10 @@ lag1 = 0.72  # lag-1 autocorrelation for red noise background
 sig_lev = 1
 
 LIVE_WRITE_AGE_S = 600.0
+ON_JUPITER = os.path.isdir("/e/project1/gwturb")
+RUN_ROOTS = (*[r for r in os.environ.get("MAPY_RUN_ROOT", "").split(":") if r],
+             "/e/scratch/gwturb/binder5" if ON_JUPITER else "/scratch/b/b309199",
+             "/e/project1/gwturb/binder5/sims" if ON_JUPITER else "/work/bd0620/b309199/sims")
 GRAVITY = 9.80616
 R_DRY = 287.05
 STANDARD_LAPSE_K_M = 0.0065
@@ -1181,6 +1185,28 @@ def clear_pngs(folder):
     """Delete every PNG of the folder (create_animation puts all of them into the mp4)."""
     for path in glob.glob(f"{folder}/*.png"):
         os.remove(path)
+
+
+def run_dir(sim):
+    """Run folder of a simulation given by name or by an existing directory path."""
+    if os.path.isdir(sim):
+        return sim
+    return next((f"{r}/{sim}" for r in RUN_ROOTS if os.path.isdir(f"{r}/{sim}")), f"{RUN_ROOTS[0]}/{sim}")
+
+
+def run_name(sim):
+    """Simulation name of a name or a run directory path."""
+    return os.path.basename(os.path.normpath(sim))
+
+
+def post_dir(sim, name=None):
+    """The post folder of an existing run, or its sub-folder name, created if missing."""
+    run = run_dir(sim)
+    if not os.path.isdir(run):
+        raise FileNotFoundError(f"no run folder for {sim}: {run}")
+    path = f"{run}/post" + (f"/{name}" if name else "")
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
 def create_animation(image_folder, animation_name=None, fps=10):

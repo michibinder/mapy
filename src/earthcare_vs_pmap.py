@@ -19,10 +19,11 @@ from matplotlib.lines import Line2D
 
 import airglow_cameras as ac
 import earthcare as ec
+import plt_helper
 import earthcare_vs_pmap_3d as e3d
 import satellite_maps as sm
 import satellite_tb as st
-from dyn_overview import FIGBASE, MAPY_DATA, RUNDIR, km_tag, sim_reftime, surface_height, utc_stamp, with_retries
+from dyn_overview import MAPY_DATA, km_tag, sim_reftime, surface_height, utc_stamp, with_retries
 from satellite_clouds import TIME_PATTERN, stop
 from weather_map import WEATHER_LAND_M, clean, model_time_of
 
@@ -143,7 +144,7 @@ def missing_fields(path):
 def check_run(sim):
     """Model time 0 (UTC) and the 3D files (model time [s], path) of a run; stops when the run folder, its config,
     reftime, slices_z.nc or 3D files are missing or the 3D files lack fields the figures need."""
-    folder = f"{RUNDIR}/{sim}"
+    folder = plt_helper.run_dir(sim)
     if not os.path.isdir(folder):
         stop(f"{sim}: no run folder {folder}")
     if not os.path.exists(f"{folder}/{sm.RUN_CONFIG}") or not os.path.exists(f"{folder}/{SLICES_FILE}"):
@@ -176,7 +177,7 @@ def wanted_time(clock, hhmm, t_ref):
 
 def land_grid(sim):
     """Grid [km] and surface height [m] of the run from its slices_z.nc; stops when it has no surface level."""
-    with xr.open_dataset(f"{RUNDIR}/{sim}/{SLICES_FILE}", decode_times=False) as ds:
+    with xr.open_dataset(f"{plt_helper.run_dir(sim)}/{SLICES_FILE}", decode_times=False) as ds:
         terrain = surface_height(ds)
         x, y = ds.x.values / 1e3, ds.y.values / 1e3
     if terrain is None:
@@ -579,12 +580,11 @@ def draw_figure(D, path):
 
 
 def main(argv=None, table=SETTINGS):
-    """earthcare_vs_pmap.py SIM FRAME [options] (USAGE): the 2D figure, or with --3d its 3D twin, into FIGBASE."""
+    """earthcare_vs_pmap.py SIM FRAME [options] (USAGE): the 2D figure, or with --3d its 3D twin, into post/ of the run."""
     opt = parse_options(sys.argv[1:] if argv is None else argv)
     D = figure_data(opt, table)
     name = (PLOT_NAME_3D if opt.three_d else PLOT_NAME) + D.name_tags
-    path = f"{FIGBASE}/{name}.png"
-    os.makedirs(FIGBASE, exist_ok=True)
+    path = f"{plt_helper.post_dir(opt.sim)}/{name}.png"
     if opt.three_d:
         e3d.draw_figure(D, path, flat_map)
     else:

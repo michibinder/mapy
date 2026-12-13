@@ -20,8 +20,8 @@ from pyproj import Proj
 import airglow_cameras as ac
 from anim_input_levels import smooth_nan
 from airglow_flights_map import COAST_FILE, land_path
-from dyn_overview import LABEL_ZORDER, RUNDIR, shade_sponges_map, sponge_params
-from plt_helper import add_inset_label, add_panel_label, halo
+from dyn_overview import LABEL_ZORDER, shade_sponges_map, sponge_params
+from plt_helper import add_inset_label, add_panel_label, halo, run_dir
 from satellite_tb import track_centre
 from weather_map import LAND_COLOR, SEA_COLOR, draw_base as draw_land_tones
 
@@ -63,7 +63,7 @@ MAP_LEGEND_KW = {"loc": "lower right", "fontsize": 8, "frameon": False, "handlel
 def run_frame(sim, margin_km=0.0):
     """Map frame of a run: proj4 of its topography file, the domain [km] as cell edges in the config's projection frame,
     the map with margin_km on every side, the interior inside the lateral absorbers and their widths."""
-    with open(f"{RUNDIR}/{sim}/{RUN_CONFIG}") as f:
+    with open(f"{run_dir(sim)}/{RUN_CONFIG}") as f:
         c = yaml.safe_load(f)
     dx, dy = (c["xmax"] - c["xmin"]) / (c["nx"] - 1) / 1e3, (c["ymax"] - c["ymin"]) / (c["ny"] - 1) / 1e3
     xlim = (c["xmin"] / 1e3 - dx / 2, c["xmax"] / 1e3 + dx / 2)
