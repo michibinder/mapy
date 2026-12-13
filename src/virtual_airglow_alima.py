@@ -678,20 +678,18 @@ def output_interval_s(S):
 
 
 def tprime_at(S, dsz, tval, planes, kzs):
-    """T' of the slices_z entries kzs at model time tval (last axis), linear in time between the records around it, None
-    outside the run; planes caches the T' plane per (record, entry) and drops those before the earlier record."""
+    """T' of the slices_z entries kzs (last axis) in the record nearest model time tval, None outside the run; planes
+    caches the T' plane per (record, entry) and drops those of earlier records."""
     times = np.asarray(S.times, dtype=float)[S.frames]
     if not times[0] <= tval <= times[-1]:
         return None
-    i = int(np.clip(np.searchsorted(times, tval, side="right") - 1, 0, times.size - 2))
-    pair = (S.frames[i], S.frames[i + 1])
-    for key in [key for key in planes if key[0] < pair[0]]:
+    it = S.frames[int(np.argmin(np.abs(times - tval)))]
+    for key in [key for key in planes if key[0] < it]:
         del planes[key]
-    for key in [(it, kz) for it in pair for kz in kzs]:
-        if key not in planes:
-            planes[key] = tprime_plane(dsz, *key, S.cutoff, TVAR)
-    w = (tval - times[i]) / (times[i + 1] - times[i])
-    return np.stack([(1.0 - w) * planes[(pair[0], kz)] + w * planes[(pair[1], kz)] for kz in kzs], axis=-1)
+    for kz in kzs:
+        if (it, kz) not in planes:
+            planes[(it, kz)] = tprime_plane(dsz, it, kz, S.cutoff, TVAR)
+    return np.stack([planes[(it, kz)] for kz in kzs], axis=-1)
 
 
 def frame_navigation(C, n):
@@ -723,9 +721,11 @@ def track_navigation(S, proj4):
 
 
 def model_frame(S):
-    """proj4 and extent [km] of the run's own domain, from the topography file its config snapshot names."""
+    """proj4 of the run's own domain and its extent [km] widened to the map aspect of the camera layout, from the
+    topography file its config snapshot names."""
     with open(f"{RUNDIR}/{S.sim}/config.yml") as f:
-        return ac.topo_frame(yaml.safe_load(f)["define_orography"]["args"]["filename"])
+        proj4, (x0, x1, y0, y1) = ac.topo_frame(yaml.safe_load(f)["define_orography"]["args"]["filename"])
+    return proj4, ac.padded_extent(np.array([x0, x1]) * 1e3, np.array([y0, y1]) * 1e3, 0.0, ac.MAP_ASPECT)
 
 
 def camera_settings(S, flight):
@@ -757,10 +757,13 @@ def render_camera_frame(S, C, n, dsz, planes, path):
     model_label = f"PMAP, {output_interval_s(S) / 60:g} min output" + ("" if C.measured else f"\n{TRACK_NAV_LABEL}")
     corner = (ac.block_label(C, C.frame_block[n]).replace(ac.mean_label(C), model_label, 1)
               + (f"\n{S.weighting_label}" if S.weighting_label else ""))
-    fig, cax, axes, ax_map = ac.camera_figure()
-    for c, (ax, cam) in enumerate(zip(axes, ac.CAMERA_ORDER)):
-        ac.camera_panel(ax, images.get(cam, np.full((CAMERA_NY, CAMERA_NX), np.nan)), cam, cmap, OH_TLIM_K, note,
-                        corner if c == 0 else None)
+    fig, cax, axes, ax_map = ac.camera_figure(oriented=True)
+    transforms = [ac.display_transform(cam) for cam in ac.CAMERA_ORDER]
+    for c, (ax, cam, turn) in enumerate(zip(axes, ac.CAMERA_ORDER, transforms)):
+        image = images.get(cam, np.full((CAMERA_NY, CAMERA_NX), np.nan))
+        ac.camera_panel(ax, ac.orient_image(image, turn), cam, cmap, OH_TLIM_K, note, corner if c == 0 else None)
+    if not note and abs(nav["roll"]) < ac.ROLL_LIMIT_DEG:
+        ac.distance_ticks(axes, nav, S.layer_m[0], transforms, [True] * len(axes))
     x0, dx, y0, dy = S.grid_km
     nx, ny = dsz.x.size, dsz.y.size
     field = plane if plane is not None else np.full((nx, ny), np.nan)
@@ -773,7 +776,8 @@ def render_camera_frame(S, C, n, dsz, planes, path):
     wide = (C.extent[1] - C.extent[0]) >= MAP_LABEL_MIN_ASPECT * (C.extent[3] - C.extent[2])
     ac.map_overlays(ax_map, C, n, f"PMAP  |  OH layer {km_label(zc)} km, FWHM {km_label(fwhm)} km"
                     + ("  |  " if wide else "\n") + hp_label(S), graticule_zorder=CAMERA_GRATICULE_ZORDER)
-    ac.finish_camera_figure(fig, cax, axes, im, [None if note else nav] * 3, corner, CAMERA_CBAR_LABEL, path)
+    ac.finish_camera_figure(fig, cax, axes, im, [None if note else nav] * 3, corner, CAMERA_CBAR_LABEL, path,
+                            transforms)
 
 
 def render_camera_frames(S, C, frames, paths):
