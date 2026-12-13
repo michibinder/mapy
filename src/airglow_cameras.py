@@ -1947,7 +1947,7 @@ def draw_footprints(ax, R, b):
         if R.frames[b, c] == 0:
             continue
         cells = camera_cells(R.image[b, c], R.count[b, c], cam, nav, R.grid, R.layer_m)
-        if cells is None or not np.isfinite(cells[1]).any():
+        if cells is None or min(cells[1].shape) < 2 or not np.isfinite(cells[1]).any():
             continue
         (sj, si), value, _ = cells
         cs = ax.contour(R.grid[1][si], R.grid[2][sj], np.isfinite(value).astype(float), levels=[0.5],

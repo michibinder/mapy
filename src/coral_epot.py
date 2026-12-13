@@ -10,7 +10,7 @@ import mw_propagation as mw
 from filter import butterworth_filter
 
 ROOT = Path(__file__).resolve().parents[2]
-SEARCH_DIRS = (ROOT / "mapy/data/coral", ROOT / "data/coral-2018-06")
+CORAL_DIR = ROOT / "mapy/data/coral"
 Z_RANGE_M = (15000.0, 100000.0)
 MAX_ERROR_K = 20.0
 MIN_STRETCH_M = 20000.0
@@ -30,12 +30,11 @@ NOISE_SHARE = {"T60": (0.49, 0.47, 0.51, 0.57, 0.62, 0.65, 0.73, 0.91, 1.0, 1.0)
 
 
 def night_path(stem, product):
-    """Path of the CORAL file of one night and product (T2, T15, T60) in the search folders."""
-    for folder in SEARCH_DIRS:
-        path = folder / f"{stem}_{product}Z900.nc"
-        if path.exists():
-            return path
-    raise FileNotFoundError(f"{stem}_{product}Z900.nc in {SEARCH_DIRS}")
+    """Path of the CORAL file of one night and product (T2, T15, T60)."""
+    path = CORAL_DIR / f"{stem}_{product}Z900.nc"
+    if not path.exists():
+        raise FileNotFoundError(path)
+    return path
 
 
 def read_night(path):
