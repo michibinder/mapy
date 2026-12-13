@@ -1,6 +1,6 @@
 #!/bin/bash
 # Submit the dyn_overview.py dynamics-overview animation as a CPU batch job.
-# usage: ./rdyn_pmap.sh SIMULATION [notest] [w|t|tke] [wind|tprime] [--region=KEY] [--lidar=track|column] [--sections=XKM,YKM] [--maps=A,B,C]
+# usage: ./rdyn_pmap.sh SIMULATION [notest] [w|t|tke] [wind|tprime] [--region=KEY] [--lidar=track|column] [--sections=XKM,YKM] [--maps=A,B,C] [--map-levels=KM,KM,KM] [--wind-levels=KM,KM,KM]
 
 # --- site detection: Levante (DKRZ) vs JUPITER (JSC) -------------------------
 if [ -d /e/project1/gwturb ]; then                      # JUPITER
@@ -26,12 +26,12 @@ LOGDIR=$MAPY_ROOT/plot_logs
 # -----------------------------------------------------------------------------
 
 if [ "$#" -lt 1 ]; then
-    echo "Usage: $0 SIMULATION [notest] [w|t|tke] [wind|tprime] [--region=KEY] [--lidar=track|column] [--sections=XKM,YKM] [--maps=A,B,C]" >&2
+    echo "Usage: $0 SIMULATION [notest] [w|t|tke] [wind|tprime] [--region=KEY] [--lidar=track|column] [--sections=XKM,YKM] [--maps=A,B,C] [--map-levels=KM,KM,KM] [--wind-levels=KM,KM,KM]" >&2
     exit 1
 fi
 for a in "${@:2:3}"; do
     case $a in
-        --*) echo "Usage: $0 SIMULATION [notest] [w|t|tke] [wind|tprime] [--region=KEY] [--lidar=track|column] [--sections=XKM,YKM] [--maps=A,B,C]" \
+        --*) echo "Usage: $0 SIMULATION [notest] [w|t|tke] [wind|tprime] [--region=KEY] [--lidar=track|column] [--sections=XKM,YKM] [--maps=A,B,C] [--map-levels=KM,KM,KM] [--wind-levels=KM,KM,KM]" \
                   "(give all four positional arguments before $a)" >&2; exit 1 ;;
     esac
 done
