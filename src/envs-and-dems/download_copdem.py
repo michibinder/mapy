@@ -1,19 +1,13 @@
-import os
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-import numpy as np
-import rasterio
-from rasterio.enums import Resampling
-from rasterio.merge import merge as rio_merge
+from pmaputils.preprocessing.dem import make_mosaic
+from pmaputils.preprocessing.input_files import InputFileError
 
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
 BASE = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
 TILE_DIR = f"{BASE}/mapy/data/dems/cop90m_tiles"
 OUT_DIR = f"{BASE}/mapy/data/dems"
-BASE_URL = "https://copernicus-dem-90m.s3.eu-central-1.amazonaws.com"
 
 REGIONS = {
     "darwin_nest800": {"north": -45.0, "south": -58.0, "west": -80.0, "east": -60.0,
@@ -55,91 +49,16 @@ REGIONS = {
 }
 
 
-def tile_name(lat_sw, lon_sw):
-    """Bucket tile name from the SW-corner integer lat/lon of a 1x1 degree tile."""
-    ns = f"N{lat_sw:02d}" if lat_sw >= 0 else f"S{-lat_sw:02d}"
-    ew = f"E{lon_sw:03d}" if lon_sw >= 0 else f"W{-lon_sw:03d}"
-    return f"Copernicus_DSM_COG_30_{ns}_00_{ew}_00_DEM"
-
-
-def load_tile_list(cfg):
-    """Return the set of existing tile names (cached download of tileList.txt)."""
-    cache = os.path.join(cfg["tile_dir"], "tileList.txt")
-    if not os.path.exists(cache):
-        urllib.request.urlretrieve(f"{BASE_URL}/tileList.txt", cache)
-    with open(cache) as f:
-        return {line.strip() for line in f if line.strip()}
-
-
-def fetch_tiles(cfg):
-    """Download all existing tiles intersecting the region box; return local tif paths."""
-    os.makedirs(cfg["tile_dir"], exist_ok=True)
-    existing = load_tile_list(cfg)
-    tifs = []
-    n_ocean = n_cached = n_new = 0
-    for lat in range(int(np.floor(cfg["south"])), int(np.ceil(cfg["north"]))):
-        for lon in range(int(np.floor(cfg["west"])), int(np.ceil(cfg["east"]))):
-            name = tile_name(lat, lon)
-            if name not in existing:
-                n_ocean += 1
-                continue
-            local = os.path.join(cfg["tile_dir"], f"{name}.tif")
-            if os.path.exists(local):
-                tifs.append(local)
-                n_cached += 1
-                continue
-            url = f"{BASE_URL}/{name}/{name}.tif"
-            try:
-                urllib.request.urlretrieve(url, local + ".part")
-                os.replace(local + ".part", local)
-                tifs.append(local)
-                n_new += 1
-                print(f"[get ] {name}", flush=True)
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
-                    n_ocean += 1
-                else:
-                    raise
-    print(f"[info] tiles: {n_new} downloaded, {n_cached} cached, {n_ocean} ocean/absent")
-    return tifs
-
-
-def build_mosaic(tifs, cfg):
-    """Merge the tiles onto a uniform out_res_arcsec grid over the region bounds."""
-    res = cfg["out_res_arcsec"] / 3600.0
-    srcs = [rasterio.open(t) for t in tifs]
-    bounds = (cfg["west"], cfg["south"], cfg["east"], cfg["north"])
-    arr, transform = rio_merge(
-        srcs, bounds=bounds, res=(res, res), resampling=Resampling.bilinear
-    )
-    profile = {
-        "driver": "GTiff",
-        "dtype": "float32",
-        "count": 1,
-        "height": arr.shape[1],
-        "width": arr.shape[2],
-        "crs": srcs[0].crs,
-        "transform": transform,
-        "compress": "lzw",
-        "tiled": True,
-        "bigtiff": "if_safer",
-    }
-    for s in srcs:
-        s.close()
-    with rasterio.open(cfg["out_tif"], "w", **profile) as dst:
-        dst.write(arr[0].astype("float32"), 1)
-    print(f"[out ] {cfg['out_tif']}  shape {arr.shape[1:]},  bounds {bounds},  res {cfg['out_res_arcsec']}\"")
-
-
 def main():
     """Download the tiles of the region named on the command line and merge them into one GeoTIFF."""
     if len(sys.argv) != 2 or sys.argv[1] not in REGIONS:
         raise SystemExit(f"usage: download_copdem.py REGION\nregions: {', '.join(REGIONS)}")
     cfg = REGIONS[sys.argv[1]]
-    tifs = fetch_tiles(cfg)
-    if not tifs:
-        raise SystemExit("no land tiles in the requested box")
-    build_mosaic(tifs, cfg)
+    try:
+        make_mosaic(cfg["north"], cfg["south"], cfg["west"], cfg["east"], cfg["tile_dir"], cfg["out_tif"],
+                    cfg["out_res_arcsec"])
+    except InputFileError as error:
+        raise SystemExit(str(error))
 
 
 if __name__ == "__main__":

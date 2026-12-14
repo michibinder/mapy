@@ -5,8 +5,7 @@ from pathlib import Path
 import netCDF4 as nc
 import numpy as np
 import xarray as xr
-
-from download_ifs_ml import area_bounds
+from pmaputils.preprocessing.background.ifs import area_bounds
 
 CONFIG = {
     "run_root": "/work/bd1022/b309306/IFS_ICON_2026",
