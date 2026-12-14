@@ -17,7 +17,9 @@
 #   --ic-at "ISO ISO"  times of the full initial-condition files (quote the list)
 #   --config FILE    child config for the absorber geometry (default: inputs/dummy/config.yml)
 #   --complevel N    zlib level (default 1)
-#   --workers N      snapshot worker processes (default 96, one Numba thread each)
+#   --workers N      snapshot worker processes of the library (default 96, one Numba thread each)
+#   the initial-condition files are few, so each gets its own worker and the node's CPUs as threads,
+#   for the interpolation and for the compression (--write-threads)
 #   any other option is passed on to `nesting library` and `nesting ic` unchanged
 # env: PMAPUTILS_SRC=<checkout> puts that pmaputils in front of the installed one (testing a branch)
 
@@ -43,12 +45,13 @@ LOGDIR=$MAPY_ROOT/plot_logs
 # -----------------------------------------------------------------------------
 
 if [ "$#" -lt 4 ]; then
-    sed -n 2,26p "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n 2,24p "$0" | sed 's/^# \{0,1\}//' >&2
     exit 1
 fi
 PARENT_SIM=$1; CHILD_SIM=$2; CUBE=$3; DT_S=$4; shift 4
 
 ANCHOR=""; T0=""; T1=""; IC_AT=""; LB_CONFIG=""; COMPLEVEL=1; WORKERS=96; EXTRA=()
+CPUS=128; MAX_IC_THREADS=32
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --anchor)    ANCHOR=$2; shift 2;;
@@ -76,8 +79,10 @@ for p in ${PARENT_SIM//,/ }; do
     SEGMENTS="$SEGMENTS $c"
 done
 
-COMMON="--segments$SEGMENTS --grid $GRID --dt $DT_S --workers $WORKERS --numba-threads 1 --complevel $COMPLEVEL --skip-existing"
+COMMON="--segments$SEGMENTS --grid $GRID --dt $DT_S --complevel $COMPLEVEL --skip-existing"
 [ -n "$ANCHOR" ] && COMMON="$COMMON --anchor $ANCHOR"
+IC_WORKERS=$(echo $IC_AT | wc -w); [ "$IC_WORKERS" -gt "$WORKERS" ] && IC_WORKERS=$WORKERS; [ "$IC_WORKERS" -lt 1 ] && IC_WORKERS=1
+IC_THREADS=$((CPUS / IC_WORKERS)); [ "$IC_THREADS" -gt "$MAX_IC_THREADS" ] && IC_THREADS=$MAX_IC_THREADS
 WINDOW=""; [ -n "$T0" ] && WINDOW="--t0 $T0"; [ -n "$T1" ] && WINDOW="$WINDOW --t1 $T1"
 PYPATH=""; [ -n "$PMAPUTILS_SRC" ] && PYPATH="export PYTHONPATH=$PMAPUTILS_SRC:\$PYTHONPATH"
 
@@ -90,7 +95,7 @@ sbatch <<SBATCH
 #SBATCH --partition=$SB_PARTITION
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=128
+#SBATCH --cpus-per-task=$CPUS
 #SBATCH --mem=240G
 #SBATCH --time=04:00:00
 #SBATCH --account=$SB_ACCOUNT
@@ -105,9 +110,9 @@ export PMAP_NESTING_CHUNK_X=\${PMAP_NESTING_CHUNK_X:-48}
 mkdir -p \$NUMBA_CACHE_DIR
 NEST="$VENV/bin/python -m pmaputils.preprocessing.nesting"
 
-\$NEST library $COMMON --out $INPUTS --config $LB_CONFIG $WINDOW ${EXTRA[@]}
+\$NEST library $COMMON --workers $WORKERS --numba-threads 1 --out $INPUTS --config $LB_CONFIG $WINDOW ${EXTRA[@]}
 if [ -n "$IC_AT" ]; then
-    \$NEST ic $COMMON --out $INPUTS/ic --at $IC_AT ${EXTRA[@]}
+    \$NEST ic $COMMON --workers $IC_WORKERS --numba-threads $IC_THREADS --write-threads $IC_THREADS --out $INPUTS/ic --at $IC_AT ${EXTRA[@]}
 fi
 if [ -n "$T0" ] && [ -n "$T1" ]; then
     \$NEST report --dt $DT_S ${ANCHOR:+--anchor $ANCHOR} --t0 $T0 --t1 $T1 --library-dir $INPUTS --ic-dir $INPUTS/ic | tee $INPUTS/child_block.txt
