@@ -5,8 +5,9 @@ from pathlib import Path
 
 import numpy as np
 import xarray as xr
+from pmaputils.preprocessing.background.builder import CP, G, P0, RD, density_of
 
-from build_background_1d import BASE, CP, G, P0, RD, write_profile
+from build_background_1d import BASE, write_profile
 from build_background_1d_ifs import (along_wind_component, draw_direction, draw_n, draw_speed, draw_temperature,
                                      forcing_wind, gradient_richardson, richardson_and_n2, speed_and_direction)
 
@@ -292,7 +293,7 @@ def thermodynamics(z, thermo):
         th, exner, n2 = layered_state(z, thermo["t0"], thermo["p_surface"], G / (cp * thermo["t0"]), z[-1], cp)
     p = P0 * exner ** (1.0 / (RD / cp))
     t = th * exner
-    return {"t": t, "p": p, "th": th, "rho": p / (RD * t), "exner": exner, "n2": n2}
+    return {"t": t, "p": p, "th": th, "rho": density_of(p, t), "exner": exner, "n2": n2}
 
 
 def build_column(z, params):

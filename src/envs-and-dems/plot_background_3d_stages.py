@@ -119,7 +119,7 @@ def build_stages(n):
     theta_bl_sec = sec(B.balance_none(t_blend, p_anchor, dz, anchor_m, THREADS)[0])
 
     # -- wind stages (speed is rotation-invariant; adjust_theta keeps winds) --------------
-    w_u = B.blend_weight(z_work, SETTINGS.blend_m_wind or SETTINGS.blend_m)
+    w_u = B.blend_weight(z_work, SETTINGS.wind_blend_m)
     ue = B.source_to_work(era, hi_e, "u", tstamp, z_work, shape, THREADS)
     ve = B.source_to_work(era, hi_e, "v", tstamp, z_work, shape, THREADS)
     spd_e_sec = sec(np.hypot(ue, ve))

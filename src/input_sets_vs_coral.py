@@ -45,7 +45,7 @@ from pathlib import Path
 
 import numpy as np
 import xarray as xr
-from pmaputils.preprocessing.background.builder import temperature_correction, tf
+from pmaputils.preprocessing.background.builder import ramp, temperature_correction
 
 import matplotlib
 matplotlib.use("Agg")
@@ -190,10 +190,8 @@ def predicted_set(spec, built, zw, e_i, j_i):
     Above blend[1] the new profile is pure JAWARA + Gaussian, so up there the only
     approximation left is the balance correction itself.
     """
-    d_blend = ((1 - tf((zw - spec["blend"][0]) / (spec["blend"][1] - spec["blend"][0]))) * e_i
-               + tf((zw - spec["blend"][0]) / (spec["blend"][1] - spec["blend"][0])) * j_i) \
-        - ((1 - tf((zw - spec["base_blend"][0]) / (spec["base_blend"][1] - spec["base_blend"][0]))) * e_i
-           + tf((zw - spec["base_blend"][0]) / (spec["base_blend"][1] - spec["base_blend"][0])) * j_i)
+    w_new, w_base = ramp(zw, spec["blend"]), ramp(zw, spec["base_blend"])
+    d_blend = ((1 - w_new) * e_i + w_new * j_i) - ((1 - w_base) * e_i + w_base * j_i)
     gauss = temperature_correction(zw, [spec["strat"]])
     # CRITICAL: `built["t_bg"]` has been through the 20 km Butterworth low-pass, so the
     # increment must be too.  Adding a raw increment to a filtered profile mixes two
@@ -342,7 +340,7 @@ def main(argv):
 
         # honesty check: rebuild the BASE set the same way from raw sources and report how
         # far that lands from the file actually on disk -- the scale of the prediction error
-        w0 = tf((zw - 40e3) / 20e3)
+        w0 = ramp(zw, (40e3, 60e3))
         recon = np.interp(base["z"], zw, (1 - w0) * e_i + w0 * j_i)
         recon = background(recon, base["z"][1] - base["z"][0])
         m = (base["z"] >= 45e3) & (base["z"] <= 75e3)

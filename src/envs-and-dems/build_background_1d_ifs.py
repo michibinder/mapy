@@ -4,9 +4,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import xarray as xr
+from pmaputils.preprocessing.background.builder import CP, G
 from scipy.ndimage import gaussian_filter1d
 
-from build_background_1d import BASE, ON_JUPITER, CP, G, hydrostatic, n2_from_t, quintic_blend, write_profile
+from build_background_1d import BASE, ON_JUPITER, hydrostatic, n2_from_t, quintic_blend, write_profile
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 import matplotlib.pyplot as plt

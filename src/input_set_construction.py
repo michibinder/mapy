@@ -36,7 +36,7 @@ import datetime as dt
 from pathlib import Path
 
 import numpy as np
-from pmaputils.preprocessing.background.builder import temperature_correction, tf
+from pmaputils.preprocessing.background.builder import ramp, temperature_correction
 
 import matplotlib
 matplotlib.use("Agg")
@@ -119,7 +119,7 @@ def main(argv):
           f"(clamped above, weight w={np.interp(e_z.max(), zw, w) if False else 1.0:.0f} for JAWARA)")
 
     # ---- the stages -------------------------------------------------------------------
-    w = tf((zw - b0) / (b1 - b0))
+    w = ramp(zw, (b0, b1))
     blend = (1 - w) * E + w * J
     corr = temperature_correction(zw, cfg["gaussians"])
     blend_corr = blend + corr

@@ -33,6 +33,7 @@ import datetime as dt
 
 import numpy as np
 import xarray as xr
+from pmaputils.preprocessing.background.builder import CP, G, RD, density_of, exner_of, ramp
 from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 
 import matplotlib
@@ -110,23 +111,13 @@ JET_PIVOT_KM = 45.0                          # shift/scale act only above this a
 JET_SHIFT_KM = 0.0                           # >0 lowers the jet + critical level (relocates the bump - avoid)
 JET_SCALE = 1.0                              # <1 weakens the jet uniformly above the pivot
 
-# --- thermodynamic constants (PMAP-consistent) ---
-G, RD, CP, P0 = 9.80616, 287.05, 1004.0, 1.0e5
-KAPPA = RD / CP
-
 
 # ======================================================================================
 # helpers
 # ======================================================================================
-def smoothstep(z, z1, z2):
-    """Quintic 0->1 ramp from z1 to z2 (zero slope/curvature at both ends)."""
-    t = np.clip((z - z1) / (z2 - z1), 0.0, 1.0)
-    return t ** 3 * (10.0 - 15.0 * t + 6.0 * t ** 2)
-
-
 def quintic_blend(lo_field, hi_field, z, z1, z2):
-    """Smoothstep blend lo->hi between z1 and z2."""
-    w = smoothstep(z, z1, z2)
+    """Quintic blend lo->hi between z1 and z2."""
+    w = ramp(z, (z1, z2))
     return (1.0 - w) * lo_field + w * hi_field
 
 
@@ -283,7 +274,7 @@ def build_temperature(zmodel, jaw, t_coral):
     zk = zmodel / 1000.0
     t_jaw = jaw["t"]
     t_coral_filled = np.where(np.isfinite(t_coral), t_coral, t_jaw)
-    w = smoothstep(zk, *BLEND_JAW_TO_CORAL) * (1.0 - smoothstep(zk, *BLEND_CORAL_TO_JAW))
+    w = ramp(zk, BLEND_JAW_TO_CORAL) * (1.0 - ramp(zk, BLEND_CORAL_TO_JAW))
     t = (1.0 - w) * t_jaw + w * t_coral_filled
     if T_SMOOTH_KM > 0:
         t = gaussian_filter1d(t, T_SMOOTH_KM * 1000.0 / DZ)
@@ -325,9 +316,9 @@ def hydrostatic(zmodel, t, psurf):
         dz = zmodel[k] - zmodel[k - 1]
         integrand = 0.5 * (1.0 / t[k - 1] + 1.0 / t[k])         # trapezoid of g/(Rd T)
         p[k] = p[k - 1] * np.exp(-G / RD * dz * integrand)
-    exner = (p / P0) ** KAPPA
+    exner = exner_of(p)
     th = t / exner
-    rho = p / (RD * t)
+    rho = density_of(p, t)
     return p, th, rho, exner
 
 
@@ -402,7 +393,7 @@ def _source_profiles(path, lat, lon):
     ds.close()
     n = uniform_filter1d(n2_from_t(z, t), 5)
     return dict(z=z / 1e3, U=np.hypot(u, v), T=t, N=np.sqrt(np.clip(n, 0, None)) * 1e3,
-                rho=p / (RD * t))
+                rho=density_of(p, t))
 
 
 def _coral_profile_N(zmodel, tprof):
