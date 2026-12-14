@@ -23,17 +23,17 @@ the terrain the child resolves disagrees with the terrain its BC cube was made o
     /home/b/b309199/venvs/post-venv/bin/python build_topo_darwin800.py [mean]
 """
 
-import numpy as np
-import scipy.ndimage
-import xarray as xr
+import os as _os
 
-from build_topo_nest import (Z0_LAND, Z0_OROG_THRESHOLD_M, Z0_SEA,
-                             block_max_from_mosaic, block_mean_from_mosaic)
+import numpy as np
+from pmaputils.preprocessing.topography import OROGRAPHY, ROUGHNESS, field_dataset, roughness_length, smooth_gaussian
+
+from build_topo_nest import (Z0_CLASSES, Z0_LAND, Z0_OROG_THRESHOLD_M, Z0_SEA,
+                             block_max_from_mosaic, block_mean_from_mosaic, grid_of)
 
 CORAL_PROJ_XY_M = (214000.0, -315000.0)
 CENTER_SAM_XY_M = (-114000.0, -32000.0)
-
-import os as _os
+SAM_FRAME = "sam-local km (origin = CORAL proj (214000, -315000) m)"
 
 if _os.path.isdir("/e/project1/gwturb"):  # JUPITER (JSC)
     _DATA = "/e/project1/gwturb/binder5/mapy/data"
@@ -63,51 +63,42 @@ CONFIG = {
 }
 
 
+def sam_frame_dataset(cfg, name, values, attrs):
+    """Field of the cfg grid as pmaputils writes it, on SAM-frame km axes (origin CORAL), with the frame named."""
+    grid = grid_of(cfg)
+    return field_dataset(grid, name, values, {"coordinate_frame": SAM_FRAME, **attrs}).assign_coords(
+        x=CENTER_SAM_XY_M[0] / 1000.0 + grid.x_km, y=CENTER_SAM_XY_M[1] / 1000.0 + grid.y_km)
+
+
 def main(argv=()):
+    """Build the 800 m orography (block-max, or block-mean with its z0 file when argv holds 'mean') in the SAM frame."""
     how = "mean" if "mean" in argv else "max"
     cfg = CONFIG
-    dx_km = cfg["dx"] / 1000.0
     z = block_mean_from_mosaic(cfg) if how == "mean" else block_max_from_mosaic(cfg)
     out_path = cfg["out_mean"] if how == "mean" else cfg["out"]
 
-    sigma = cfg["smooth_cutoff_dx"] / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-    z = scipy.ndimage.gaussian_filter(z, sigma)
+    z = smooth_gaussian(z, cfg["smooth_cutoff_dx"])
 
-    x_sam = CENTER_SAM_XY_M[0] / 1000.0 + (np.arange(cfg["nx"]) - (cfg["nx"] - 1) / 2.0) * dx_km
-    y_sam = CENTER_SAM_XY_M[1] / 1000.0 + (np.arange(cfg["ny"]) - (cfg["ny"] - 1) / 2.0) * dx_km
-    ds = xr.Dataset(
-        {"orog": (("x", "y"), z.astype(np.float64))},
-        coords={"x": x_sam, "y": y_sam},
-        attrs={
-            "proj4": cfg["proj4"],
-            "center_x_m": cfg["center_xy_m"][0],
-            "center_y_m": cfg["center_xy_m"][1],
-            "coordinate_frame": "sam-local km (origin = CORAL proj (214000, -315000) m)",
-            "dx_m": cfg["dx"],
-            "source": cfg["mosaic"],
-            "coarsen": f"block-{how}",
-            "taper_inset_km": "None (full orography for cube-driven nesting)",
-            "smoothing": f"gaussian, cutoff {cfg['smooth_cutoff_dx']}*dx",
-        },
-    )
+    ds = sam_frame_dataset(cfg, OROGRAPHY, z, {
+        "source": cfg["mosaic"],
+        "coarsen": f"block-{how}",
+        "taper_inset_km": "None (full orography for cube-driven nesting)",
+        "smoothing": f"gaussian, cutoff {cfg['smooth_cutoff_dx']}*dx",
+    })
     ds.to_netcdf(out_path)
     ix, iy = np.unravel_index(np.argmax(z), z.shape)
     print(
         f"[out ] {out_path}  orog {z.shape}, max {z.max():.0f} m "
-        f"at x={x_sam[ix]:.1f} km, y={y_sam[iy]:.1f} km"
+        f"at x={ds.x.values[ix]:.1f} km, y={ds.y.values[iy]:.1f} km"
     )
 
     if how == "mean":
-        z0 = np.where(z > Z0_OROG_THRESHOLD_M, Z0_LAND, Z0_SEA)
-        xr.Dataset(
-            {"z0": (("x", "y"), z0.astype(np.float64))},
-            coords={"x": x_sam, "y": y_sam},
-            attrs={"proj4": cfg["proj4"], "dx_m": cfg["dx"],
-                   "coordinate_frame": ds.attrs["coordinate_frame"],
-                   "note": (f"roughness length: land (orog>{Z0_OROG_THRESHOLD_M:g}m) "
-                            f"{Z0_LAND} m, sea {Z0_SEA}; from "
-                            f"{out_path.rsplit('/', 1)[-1]}")},
-        ).to_netcdf(cfg["out_z0_mean"])
+        z0 = roughness_length(grid_of(cfg), z, Z0_CLASSES)
+        sam_frame_dataset(cfg, ROUGHNESS, z0, {
+            "note": (f"roughness length: land (orog>{Z0_OROG_THRESHOLD_M:g}m) "
+                     f"{Z0_LAND} m, sea {Z0_SEA}; from "
+                     f"{out_path.rsplit('/', 1)[-1]}"),
+        }).to_netcdf(cfg["out_z0_mean"])
         print(f"[out ] {cfg['out_z0_mean']}  z0 land {Z0_LAND} m / sea {Z0_SEA} m "
               f"({100.0 * (z0 > Z0_SEA).mean():.2f}% land)")
 

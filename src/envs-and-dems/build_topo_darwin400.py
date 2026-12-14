@@ -32,13 +32,10 @@ darwin_0800m_z0_1020x764_z01.nc.
 import os as _os
 
 import numpy as np
-import scipy.ndimage
-import xarray as xr
+from pmaputils.preprocessing.topography import OROGRAPHY, ROUGHNESS, roughness_length, smooth_gaussian
 
-from build_topo_nest import Z0_LAND, Z0_OROG_THRESHOLD_M, Z0_SEA, block_max_from_mosaic
-
-CORAL_PROJ_XY_M = (214000.0, -315000.0)
-CENTER_SAM_XY_M = (-114000.0, -32000.0)
+from build_topo_darwin800 import CENTER_SAM_XY_M, CORAL_PROJ_XY_M, sam_frame_dataset
+from build_topo_nest import Z0_CLASSES, Z0_LAND, Z0_OROG_THRESHOLD_M, Z0_SEA, block_max_from_mosaic, grid_of
 
 if _os.path.isdir("/e/project1/gwturb"):  # JUPITER (JSC)
     _DATA = "/e/project1/gwturb/binder5/mapy/data"
@@ -66,32 +63,19 @@ CONFIG = {
 
 
 def main():
+    """Build the 400 m block-max orography and its z0 file in the SAM frame."""
     cfg = CONFIG
-    dx_km = cfg["dx"] / 1000.0
-    z = block_max_from_mosaic(cfg)
+    z = smooth_gaussian(block_max_from_mosaic(cfg), cfg["smooth_cutoff_dx"])
 
-    sigma = cfg["smooth_cutoff_dx"] / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-    z = scipy.ndimage.gaussian_filter(z, sigma)
-
-    x_sam = CENTER_SAM_XY_M[0] / 1000.0 + (np.arange(cfg["nx"]) - (cfg["nx"] - 1) / 2.0) * dx_km
-    y_sam = CENTER_SAM_XY_M[1] / 1000.0 + (np.arange(cfg["ny"]) - (cfg["ny"] - 1) / 2.0) * dx_km
-    common = {
-        "proj4": cfg["proj4"],
-        "center_x_m": cfg["center_xy_m"][0],
-        "center_y_m": cfg["center_xy_m"][1],
-        "coordinate_frame": "sam-local km (origin = CORAL proj (214000, -315000) m)",
-        "dx_m": cfg["dx"],
-        "source": cfg["mosaic"],
-    }
-    ds = xr.Dataset(
-        {"orog": (("x", "y"), z.astype(np.float64))},
-        coords={"x": x_sam, "y": y_sam},
-        attrs={**common,
-               "coarsen": "block-max",
-               "taper_inset_km": "None (full orography for cube-driven nesting)",
-               "smoothing": f"gaussian, cutoff {cfg['smooth_cutoff_dx']}*dx"},
-    )
+    common = {"source": cfg["mosaic"]}
+    ds = sam_frame_dataset(cfg, OROGRAPHY, z, {
+        **common,
+        "coarsen": "block-max",
+        "taper_inset_km": "None (full orography for cube-driven nesting)",
+        "smoothing": f"gaussian, cutoff {cfg['smooth_cutoff_dx']}*dx",
+    })
     ds.to_netcdf(cfg["out"])
+    x_sam, y_sam = ds.x.values, ds.y.values
     ix, iy = np.unravel_index(np.argmax(z), z.shape)
     print(f"[out ] {cfg['out']}  orog {z.shape}, max {z.max():.0f} m "
           f"at x={x_sam[ix]:.1f} km, y={y_sam[iy]:.1f} km")
@@ -99,14 +83,12 @@ def main():
           f"-> yml xmin {x_sam[0]*1e3:.0f} xmax {x_sam[-1]*1e3:.0f} "
           f"ymin {y_sam[0]*1e3:.0f} ymax {y_sam[-1]*1e3:.0f}")
 
-    z0 = np.where(z > Z0_OROG_THRESHOLD_M, Z0_LAND, Z0_SEA)
-    xr.Dataset(
-        {"z0": (("x", "y"), z0.astype(np.float64))},
-        coords={"x": x_sam, "y": y_sam},
-        attrs={**common,
-               "note": (f"roughness length: land (orog>{Z0_OROG_THRESHOLD_M:g}m) {Z0_LAND} m "
-                        f"(the PMAP default), sea {Z0_SEA}")},
-    ).to_netcdf(cfg["out_z0"])
+    z0 = roughness_length(grid_of(cfg), z, Z0_CLASSES)
+    sam_frame_dataset(cfg, ROUGHNESS, z0, {
+        **common,
+        "note": (f"roughness length: land (orog>{Z0_OROG_THRESHOLD_M:g}m) {Z0_LAND} m "
+                 f"(the PMAP default), sea {Z0_SEA}"),
+    }).to_netcdf(cfg["out_z0"])
     land = 100.0 * (z0 > Z0_SEA).mean()
     print(f"[out ] {cfg['out_z0']}  z0 land {Z0_LAND} m / sea {Z0_SEA} m ({land:.1f}% land)")
 

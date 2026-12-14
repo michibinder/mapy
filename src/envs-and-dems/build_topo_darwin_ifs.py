@@ -25,8 +25,9 @@ import sys
 import numpy as np
 import scipy.ndimage
 import xarray as xr
+from pmaputils.preprocessing.topography import OROGRAPHY, field_dataset, smooth_gaussian
 
-from build_topo_nest import block_max_from_mosaic, tf
+from build_topo_nest import block_max_from_mosaic, grid_of, taper_window
 
 DATA = "/e/project1/gwturb/binder5/mapy/data"
 MOSAIC = f"{DATA}/dems/cop90m_nest800_3s.tif"          # COP-90 (3"), lon -80..-60, lat -58..-45
@@ -49,20 +50,15 @@ def frame_centre_km():
     return 0.5 * (x[0] + x[-1]), 0.5 * (y[0] + y[-1])
 
 
-def taper_1d(coord_km, cut_km, wtrans_km):
-    """1 inside `cut`, 5th-order transition to 0 across +/- wtrans of each edge."""
-    lo, hi = cut_km
-    prof = np.ones(coord_km.size)
-    prof[coord_km <= lo - wtrans_km] = 0.0
-    prof[coord_km >= hi + wtrans_km] = 0.0
-    rising = (coord_km > lo - wtrans_km) & (coord_km < lo + wtrans_km)
-    falling = (coord_km > hi - wtrans_km) & (coord_km < hi + wtrans_km)
-    prof[rising] = tf((coord_km[rising] - (lo - wtrans_km)) / (2 * wtrans_km))
-    prof[falling] = 1.0 - tf((coord_km[falling] - (hi - wtrans_km)) / (2 * wtrans_km))
-    return prof
+def projection_frame(ds, x_km, y_km):
+    """ds on projection-km axes, without the centre attributes, which hold only for axes about the domain centre."""
+    ds = ds.assign_coords(x=x_km, y=y_km)
+    ds.attrs = {k: v for k, v in ds.attrs.items() if k not in ("center_x_m", "center_y_m")}
+    return ds
 
 
 def build(dx, nx, ny, out):
+    """Build the IFS-fill orography of spacing dx and nx x ny cells around the reference centre into out."""
     cx_km, cy_km = frame_centre_km()
     cfg = {
         "mosaic": MOSAIC,
@@ -86,28 +82,21 @@ def build(dx, nx, ny, out):
     print(f"[ifs ] lambda={LAMBDA_IFS:.0f} m -> sigma={sigma_ifs:.2f} px "
           f"({sigma_ifs * dx:.0f} m); peaks via max(lowpass, real)")
 
-    z *= taper_1d(x_km, XCUT_KM, WTRANS_KM)[:, None]
-    z *= taper_1d(y_km, YCUT_KM, WTRANS_KM)[None, :]
+    z *= taper_window(x_km, XCUT_KM, WTRANS_KM)[:, None]
+    z *= taper_window(y_km, YCUT_KM, WTRANS_KM)[None, :]
 
-    sigma = SMOOTH_CUTOFF_DX / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-    z = scipy.ndimage.gaussian_filter(z, sigma)
-    print(f"[smth] cutoff {SMOOTH_CUTOFF_DX:g}*dx -> sigma {sigma:.4f} px")
+    z = smooth_gaussian(z, SMOOTH_CUTOFF_DX)
+    print(f"[smth] cutoff {SMOOTH_CUTOFF_DX:g}*dx")
 
-    ds = xr.Dataset(
-        {"orog": (("x", "y"), z)},
-        coords={"x": x_km, "y": y_km},
-        attrs={
-            "proj4": PROJ4,
-            "dx_m": float(dx),
-            "source": MOSAIC,
-            "coarsen": "block-max",
-            "ifs_fill": f"max(z, gaussian_lowpass(z, lambda={LAMBDA_IFS:.0f} m))",
-            "taper": f"xcut {XCUT_KM} km, ycut {YCUT_KM} km, wtrans {WTRANS_KM} km",
-            "smoothing": f"gaussian, cutoff {SMOOTH_CUTOFF_DX:g}*dx",
-            "frame": f"projection km, centre from {REFERENCE}",
-            "recipe": "script port of dem_patagonia.ipynb (region=darwin)",
-        },
-    )
+    ds = projection_frame(field_dataset(grid_of(cfg), OROGRAPHY, z, {
+        "source": MOSAIC,
+        "coarsen": "block-max",
+        "ifs_fill": f"max(z, gaussian_lowpass(z, lambda={LAMBDA_IFS:.0f} m))",
+        "taper": f"xcut {XCUT_KM} km, ycut {YCUT_KM} km, wtrans {WTRANS_KM} km",
+        "smoothing": f"gaussian, cutoff {SMOOTH_CUTOFF_DX:g}*dx",
+        "frame": f"projection km, centre from {REFERENCE}",
+        "recipe": "script port of dem_patagonia.ipynb (region=darwin)",
+    }), x_km, y_km)
     ds.to_netcdf(out)
     ix, iy = np.unravel_index(np.argmax(z), z.shape)
     print(f"[out ] {out}  orog {z.shape}, max {z.max():.0f} m at "
