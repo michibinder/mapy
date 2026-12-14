@@ -10,8 +10,7 @@ from pathlib import Path
 import eccodes
 import numpy as np
 import xarray as xr
-
-import era5_processor
+from pmaputils.preprocessing.background.model_levels import prepare_ml_int
 
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
 BASE = "/e/project1/gwturb/binder5" if ON_JUPITER else "/work/bd0620/b309199"
@@ -497,7 +496,7 @@ def main(stage="all", cfg=CONFIG):
 
     if stage == "process" or (stage == "all" and cfg["process"]):
         print(f"[proc] interpolating model levels -> {file_ml_int}", flush=True)
-        era5_processor.prepare_ml_int(
+        prepare_ml_int(
             file_ml,
             file_ml_p,
             file_ml_int,

@@ -45,6 +45,7 @@ from pathlib import Path
 
 import numpy as np
 import xarray as xr
+from pmaputils.preprocessing.background.builder import temperature_correction, tf
 
 import matplotlib
 matplotlib.use("Agg")
@@ -174,12 +175,6 @@ def night_mean(times, z, field, zmax=None):
     return prof
 
 
-def tf_ramp(zeta):
-    """build_background_3d's 5th-order ERA5 -> JAWARA transition weight."""
-    zeta = np.clip(zeta, 0.0, 1.0)
-    return zeta**3 * (10.0 - 15.0 * zeta + 6.0 * zeta**2)
-
-
 def predicted_set(spec, built, zw, e_i, j_i):
     """Temperature a not-yet-generated set will have, as a DIFFERENCE from a built one.
 
@@ -195,12 +190,11 @@ def predicted_set(spec, built, zw, e_i, j_i):
     Above blend[1] the new profile is pure JAWARA + Gaussian, so up there the only
     approximation left is the balance correction itself.
     """
-    A, z0, sg = spec["strat"]
-    d_blend = ((1 - tf_ramp((zw - spec["blend"][0]) / (spec["blend"][1] - spec["blend"][0]))) * e_i
-               + tf_ramp((zw - spec["blend"][0]) / (spec["blend"][1] - spec["blend"][0])) * j_i) \
-        - ((1 - tf_ramp((zw - spec["base_blend"][0]) / (spec["base_blend"][1] - spec["base_blend"][0]))) * e_i
-           + tf_ramp((zw - spec["base_blend"][0]) / (spec["base_blend"][1] - spec["base_blend"][0])) * j_i)
-    gauss = A * np.exp(-(((zw - z0) / sg) ** 2))
+    d_blend = ((1 - tf((zw - spec["blend"][0]) / (spec["blend"][1] - spec["blend"][0]))) * e_i
+               + tf((zw - spec["blend"][0]) / (spec["blend"][1] - spec["blend"][0])) * j_i) \
+        - ((1 - tf((zw - spec["base_blend"][0]) / (spec["base_blend"][1] - spec["base_blend"][0]))) * e_i
+           + tf((zw - spec["base_blend"][0]) / (spec["base_blend"][1] - spec["base_blend"][0])) * j_i)
+    gauss = temperature_correction(zw, [spec["strat"]])
     # CRITICAL: `built["t_bg"]` has been through the 20 km Butterworth low-pass, so the
     # increment must be too.  Adding a raw increment to a filtered profile mixes two
     # different quantities and inflates every sharp feature -- at 45 km, where ERA5 and
@@ -348,7 +342,7 @@ def main(argv):
 
         # honesty check: rebuild the BASE set the same way from raw sources and report how
         # far that lands from the file actually on disk -- the scale of the prediction error
-        w0 = tf_ramp((zw - 40e3) / 20e3)
+        w0 = tf((zw - 40e3) / 20e3)
         recon = np.interp(base["z"], zw, (1 - w0) * e_i + w0 * j_i)
         recon = background(recon, base["z"][1] - base["z"][0])
         m = (base["z"] >= 45e3) & (base["z"] <= 75e3)

@@ -10,7 +10,8 @@ SINGLE set and every stage of its construction, so each curve has one unambiguou
                 +--> (1-w) E + w J  --> + Gaussian(s) --> balance_adjust_theta --> input_*.nc
     JAWARA raw -+        blend            correction        + horiz. interp
 
-Everything is RAW (unfiltered) -- that is what build_background_3d.py actually operates on.
+Everything is RAW (unfiltered) -- that is what the background builder
+(pmaputils.preprocessing.background) actually operates on.
 The 20 km Butterworth appears only where CORAL is involved, and is labelled where it is.
 
 Panels:
@@ -35,6 +36,7 @@ import datetime as dt
 from pathlib import Path
 
 import numpy as np
+from pmaputils.preprocessing.background.builder import temperature_correction, tf
 
 import matplotlib
 matplotlib.use("Agg")
@@ -46,14 +48,14 @@ from lidar_obs_sims_curtains import (
 )
 from input_sets_vs_coral import (
     CORAL_LATLON, ERA5_FILE, G, CP, JAWARA_FILE, NESTS, NIGHT, OBS_PROF_ZMAX_M, ZLIM_KM,
-    background, brunt2, load_source_column, tf_ramp,
+    background, brunt2, load_source_column,
 )
 
 HERE = Path(__file__).resolve().parent
 plt.style.use(HERE / "latex_default.mplstyle")
 
 # ---------------------------------------------------------------------------------------
-# the sets this script knows how to reconstruct: the arguments build_background_3d was
+# the sets this script knows how to reconstruct: the arguments the background builder was
 # given, so the stages shown here are the stages that actually ran
 # ---------------------------------------------------------------------------------------
 SETS = {
@@ -117,11 +119,9 @@ def main(argv):
           f"(clamped above, weight w={np.interp(e_z.max(), zw, w) if False else 1.0:.0f} for JAWARA)")
 
     # ---- the stages -------------------------------------------------------------------
-    w = tf_ramp((zw - b0) / (b1 - b0))
+    w = tf((zw - b0) / (b1 - b0))
     blend = (1 - w) * E + w * J
-    corr = np.zeros_like(zw)
-    for amp, z0, sg in cfg["gaussians"]:
-        corr = corr + amp * np.exp(-(((zw - z0) / sg) ** 2))
+    corr = temperature_correction(zw, cfg["gaussians"])
     blend_corr = blend + corr
 
     # ---- what was actually written ----------------------------------------------------

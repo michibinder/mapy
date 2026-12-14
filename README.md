@@ -38,10 +38,12 @@ PMAP and EULAG and corresponding measurement data (lidar, AMTM, ...).
   window centres on it without clamping
 
 **Environments & DEMs** (`src/envs-and-dems/`):
-- `build_background_1d.py` / `build_background_3d.py` — 1D ambient column and
-  transient 3D ambient/BC input files (ERA5 + JAWARA + CORAL) for PMAP runs
-- `download_era5_ml.py` + `era5_processor.py` — ERA5 model-level download (CDS) and
-  interpolation to geometric height
+- `build_background_1d.py` — 1D ambient column (ERA5 + JAWARA + CORAL) for PMAP runs;
+  the 3D boundary input files, their grid template, reference profile and check are in
+  pmap-utils (`python -m pmaputils.preprocessing.background build|gridfile|reference`,
+  `python -m pmaputils.preprocessing.input_files check`), submitted with `run/rbuild_background3d.sh`
+- `download_era5_ml.py`, `download_ifs_ml.py` — ERA5 (CDS) and IFS (MARS) model-level downloads;
+  the interpolation to geometric height is `pmaputils.preprocessing.background.model_levels`
 - `extract_jawara_region.py` — regional cutouts from the global JAWARA files
 - `download_copdem.py`, `build_topo_nest.py`, `build_topo_darwin800.py`,
   `dem_patagonia.ipynb` — Copernicus GLO-90 DEM download and model topographies

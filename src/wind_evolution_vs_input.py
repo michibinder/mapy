@@ -61,7 +61,7 @@ UNIFORM_Z = np.arange(0.0, 120000.0 + 1.0, 100.0)
 ZLIM_KM = (20.0, 100.0)
 BANDS_KM = ((45.0, 60.0), (60.0, 75.0))
 PROF_HOURS_UTC = (22, 1, 4, 7)
-BLEND_KM = (40.0, 60.0)          # BLEND_M of build_background_3d, marked on the drift maps
+BLEND_KM = (40.0, 60.0)          # blend_m of the background builder, marked on the drift maps
 
 WIND_CLIM = (0.0, 120.0)
 WIND_CMAP = "viridis"

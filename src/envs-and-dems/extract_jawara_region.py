@@ -9,7 +9,7 @@ layout (time, level, latitude, longitude; vars u, v, p, t, th).
 Differences to the notebook (both intentional):
 - p is interpolated in ln(p) (exponential profile; linear-in-z p was biased),
 - z is converted geopotential -> geometric height before gridding (level = GEOMETRIC
-  altitude), consistent with the ERA5 -ml-int convention used by build_background_3d.py.
+  altitude), consistent with the ERA5 -ml-int convention used by pmaputils.preprocessing.background.
 
     /home/b/b309199/venvs/post-venv/bin/python extract_jawara_region.py
 """

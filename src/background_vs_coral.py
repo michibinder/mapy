@@ -14,7 +14,7 @@ Panels (letters a-h), altitude on every y axis (20-100 km):
   b   : night-mean (21-09 UTC) BACKGROUND temperature profiles at the CORAL location:
         CORAL (T - T'), ERA5, JAWARA, and the balanced input actually fed to the big
         brother (input_*.nc virtual lidar; includes the blend + thermal-wind adjustment
-        of build_background_3d).  Every profile is low-passed with the same 20 km
+        of the pmap-utils background builder).  Every profile is low-passed with the same 20 km
         Butterworth as the CORAL background -- ERA5 (and hence the input) carries its own
         resolved stationary mountain wave at the CORAL point (raw night-mean N^2 peaks at
         9.0e-4 s^-2 at 42 km vs 6.0e-4 in the CORAL background), which would otherwise
@@ -33,7 +33,7 @@ Panels (letters a-h), altitude on every y axis (20-100 km):
         (ERA5 winds are sponge-damped above ~45 km -- taken from JAWARA there anyway.)
   h   : night-mean u (solid) and v (dashed) of ERA5, JAWARA and the balanced input.
 
-The grey band at 40-60 km in the profile panels is BLEND_M of build_background_3d: above it
+The grey band at 40-60 km in the profile panels is blend_m of the background builder: above it
 the model background is pure JAWARA, i.e. the 55-65 km phase-line region.
 
 A summary table (55-65 km band and neighbours) prints per source: u, |U|, N, the predicted
@@ -109,7 +109,7 @@ CASES = {
 
 G = 9.80665
 CP = 1004.7
-BLEND_KM = (40.0, 60.0)          # BLEND_M of build_background_3d, ERA5 -> JAWARA
+BLEND_KM = (40.0, 60.0)          # blend_m of the background builder, ERA5 -> JAWARA
 ZLIM_KM = (20.0, 100.0)
 OBS_PROF_ZMAX_M = 85.0e3         # CORAL night-mean profiles are photon-noise above this
 UMIN_MS = 2.0                    # below this the lambda_z prediction is meaningless

@@ -1,8 +1,9 @@
 """Visualize the ERA5 -> JAWARA-blend -> balance modification of the 3D nest input data.
 
 Meridional (yz) cross-section at a fixed x (upstream of the Andes, over water) showing the
-three stages the background field passes through in build_background_3d.py, on the shared
-working grid (uniform WORK_DZ) so the stages are directly comparable:
+three stages the background field passes through in the background builder
+(pmaputils.preprocessing.background.builder), on the shared working grid (uniform WORK_DZ)
+so the stages are directly comparable:
 
   col 1  ERA5              raw ERA5 (horizontally interpolated onto the model grid)
   col 2  + JAWARA blend    ERA5->JAWARA vertical blend (BLEND_M ramp, ~40-60 km)
@@ -21,7 +22,7 @@ working grid (uniform WORK_DZ) so the stages are directly comparable:
                                  = "absolute" -> T_this - T_left  [K]
          contours = theta isentropes of that stage
 
-Reuses the builder's own physics (imported, CONFIG overridden to the darwin_240718 case):
+Reuses the builder's own physics (imported, Settings of the darwin_240718 case):
 source_to_work / blend_weight / balance_none (hydrostatic theta of a T field) /
 balance_adjust_theta. Reproduces one build_one() timestamp keeping the intermediate stages,
 so it needs the builder's memory footprint (~35 GB on the z90 grid) -> run on a compute node.
@@ -37,23 +38,30 @@ import numpy as np
 import matplotlib.pyplot as plt
 from cmcrameri import cm
 
+from pmaputils.preprocessing.background import builder as B
+
 sys.path.insert(0, "/work/bd0620/b309199/mapy/src")   # cmaps lives one level up
 import cmaps
-import build_background_3d as B
 
 plt.style.use("/work/bd0620/b309199/mapy/src/latex_default.mplstyle")
 
-# --- override the builder CONFIG to the darwin_240718 case (its sources exist) ------------
-B.ERA5_FILE = "/work/bd0620/b309199/data/era5-data/sam3d_240718-ml-int.nc"
-B.JAWARA_FILE = "/work/bd0620/b309199/mapy/data/jawara/jawara_sam_240718.nc"
-B.GRID_FILE = "/work/bd0620/b309199/mapy/data/pmap-topos/sam_4000m_1100x900_fullorog.nc"
-B.T0_UTC = "2024-07-18T18:00"
-B.DT_BC_S = 3600.0
-B.WORK_ZTOP = 90000.0          # darwin grid zcr top; fewer levels than the 128 km default
-# CORIOLIS_MODE from argv[3] (default betaplane = production run; "fplane" for the contrast
+# --- builder settings of the darwin_240718 case (its sources exist) ----------------------
+# coriolis_mode from argv[3] (default betaplane = production run; "fplane" for the contrast
 # figure -- f-plane has a larger f_model-f_real -> a clearly visible balance correction).
-B.CORIOLIS_MODE = sys.argv[3] if len(sys.argv) > 3 else "betaplane"
-B.BALANCE_MODE = "adjust_theta"
+SETTINGS = B.Settings(
+    era5_file="/work/bd0620/b309199/data/era5-data/sam3d_240718-ml-int.nc",
+    jawara_file="/work/bd0620/b309199/mapy/data/jawara/jawara_sam_240718.nc",
+    grid_file="/work/bd0620/b309199/mapy/data/pmap-topos/sam_4000m_1100x900_fullorog.nc",
+    outdir="/work/bd0620/b309199/mapy/data/figures",
+    t0_utc="2024-07-18T18:00",
+    n_files=13,
+    angle0=-55.0,
+    dt_bc_s=3600.0,
+    work_ztop=90000.0,
+    coriolis_mode=sys.argv[3] if len(sys.argv) > 3 else "betaplane",
+    balance_mode="adjust_theta",
+)
+THREADS = B.Threads(SETTINGS.threads)
 
 # --- figure CONFIG -----------------------------------------------------------------------
 TIDX = int(sys.argv[1]) if len(sys.argv) > 1 else 2        # -> T0_UTC + TIDX h (20:00 UTC)
@@ -67,7 +75,7 @@ PCT_CLIM = 2.0                 # +/- % (shared by all difference panels b, e, f)
 WIND_PCT_DENOM_FLOOR = 1.0     # m/s floor on the |v_h| denominator (avoids div-by-~0 aloft)
 
 OUTFILE = (f"/work/bd0620/b309199/mapy/data/figures/"
-           f"background_3d_stages_{B.CORIOLIS_MODE}_t{TIDX:02d}_x{int(X_SECTION_KM)}.png")
+           f"background_3d_stages_{SETTINGS.coriolis_mode}_t{TIDX:02d}_x{int(X_SECTION_KM)}.png")
 
 STATE_WIND_CMAP = cm.batlow
 STATE_T_CMAP = cm.lipari
@@ -83,12 +91,13 @@ def build_stages(n):
     immediately, so only sections (ny, nz) survive -- the full (nx, ny, nz) arrays are freed
     before the memory-heavy balance step. Returns a dict of section arrays + axes + terrain.
     """
-    grid = B.GridTemplate(B.GRID_FILE)
-    era, jaw, hi_e, hi_j, z_work = B.load_sources(grid)
+    grid = B.GridTemplate(SETTINGS.grid_file)
+    era, jaw, hi_e, hi_j, z_work = B.load_sources(SETTINGS, grid)
     shape = (grid.nx, grid.ny)
     dz = B.WORK_DZ
+    anchor_m = SETTINGS.pressure_anchor_m
     grid_dx = float(grid.x_m[1] - grid.x_m[0])
-    tstamp = np.datetime64(B.T0_UTC) + np.timedelta64(int(n * B.DT_BC_S), "s")
+    tstamp = np.datetime64(SETTINGS.t0_utc) + np.timedelta64(int(n * SETTINGS.dt_bc_s), "s")
     print(f"[stages] {tstamp}  x={X_SECTION_KM} km", flush=True)
 
     i0 = int(np.argmin(np.abs(grid.x_m - X_SECTION_KM * 1e3)))
@@ -96,41 +105,36 @@ def build_stages(n):
     def sec(a):
         return np.asarray(a[i0, :, :], dtype=np.float64)
 
-    psurf = hi_e(era["p"].sel(time=tstamp).isel(level=0).values)
+    p_anchor = B.anchor_pressure(era, hi_e, tstamp, anchor_m)
 
     # -- temperature / theta stages -------------------------------------------------------
-    w_t = B.blend_weight(z_work, B.BLEND_M)
-    t_e = B.source_to_work(era, hi_e, "t", tstamp, z_work, shape)
-    t_j = B.source_to_work(jaw, hi_j, "t", tstamp, z_work, shape)
+    w_t = B.blend_weight(z_work, SETTINGS.blend_m)
+    t_e = B.source_to_work(era, hi_e, "t", tstamp, z_work, shape, THREADS)
+    t_j = B.source_to_work(jaw, hi_j, "t", tstamp, z_work, shape, THREADS)
     t_blend = (1 - w_t) * t_e + w_t * t_j
     del t_j
     T_e_sec = sec(t_e)                                      # ERA5 temperature (state panel)
-    theta_e_sec = sec(B.balance_none(t_e, psurf, dz)[0])
+    theta_e_sec = sec(B.balance_none(t_e, p_anchor, dz, anchor_m, THREADS)[0])
     del t_e
-    theta_bl_sec = sec(B.balance_none(t_blend, psurf, dz)[0])
+    theta_bl_sec = sec(B.balance_none(t_blend, p_anchor, dz, anchor_m, THREADS)[0])
 
     # -- wind stages (speed is rotation-invariant; adjust_theta keeps winds) --------------
-    w_u = B.blend_weight(z_work, B.BLEND_M_WIND or B.BLEND_M)
-    ue = B.source_to_work(era, hi_e, "u", tstamp, z_work, shape)
-    ve = B.source_to_work(era, hi_e, "v", tstamp, z_work, shape)
+    w_u = B.blend_weight(z_work, SETTINGS.blend_m_wind or SETTINGS.blend_m)
+    ue = B.source_to_work(era, hi_e, "u", tstamp, z_work, shape, THREADS)
+    ve = B.source_to_work(era, hi_e, "v", tstamp, z_work, shape, THREADS)
     spd_e_sec = sec(np.hypot(ue, ve))
-    uj = B.source_to_work(jaw, hi_j, "u", tstamp, z_work, shape)
-    vj = B.source_to_work(jaw, hi_j, "v", tstamp, z_work, shape)
+    uj = B.source_to_work(jaw, hi_j, "u", tstamp, z_work, shape, THREADS)
+    vj = B.source_to_work(jaw, hi_j, "v", tstamp, z_work, shape, THREADS)
     u_geo = (1 - w_u) * ue + w_u * uj
     v_geo = (1 - w_u) * ve + w_u * vj
     del ue, ve, uj, vj
     spd_bl_sec = sec(np.hypot(u_geo, v_geo))
 
     # -- balanced stage (needs grid-rotated winds) ----------------------------------------
-    u, v = grid.rotate_wind(u_geo, v_geo)
+    u, v = grid.rotate_wind(u_geo, v_geo, THREADS)
     del u_geo, v_geo
-    f_real = (B.OMEGA2 * np.sin(np.deg2rad(grid.lat))).astype(np.float32)
-    if B.CORIOLIS_MODE == "fplane":
-        f_model = np.full_like(f_real, np.float32(B.F0))
-    else:
-        f_model = np.float32(B.F0) + np.float32(B.BETA0) * np.broadcast_to(
-            grid.y_m[np.newaxis, :], f_real.shape).astype(np.float32)
-    theta_bal_sec = sec(B.balance_adjust_theta(u, v, t_blend, psurf, f_model - f_real, grid_dx, dz)[0])
+    theta_bal_sec = sec(B.balance_adjust_theta(u, v, t_blend, p_anchor, B.coriolis_mismatch(grid, SETTINGS),
+                                               grid_dx, dz, anchor_m, THREADS)[0])
     del u, v, t_blend
 
     return {
@@ -171,7 +175,7 @@ def main():
     fig, axs = plt.subplots(2, 3, figsize=(13.5, 7.4), sharex=True, sharey=True,
                             gridspec_kw={"wspace": 0.03, "hspace": 0.05})
     fig.subplots_adjust(left=0.055, right=0.995, top=0.885, bottom=0.20)
-    blend_km = (B.BLEND_M[0] / 1e3, B.BLEND_M[1] / 1e3)
+    blend_km = (SETTINGS.blend_m[0] / 1e3, SETTINGS.blend_m[1] / 1e3)
 
     # ---- row 1: wind speed --------------------------------------------------------------
     wlev = np.arange(0, 200 + WIND_CONTOUR_STEP, WIND_CONTOUR_STEP)

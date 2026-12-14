@@ -1,14 +1,25 @@
 #!/bin/bash
-# Submit build_background_3d.py (ERA5+JAWARA -> PMAP nest input files) as a CPU batch job.
-# Config (OUTDIR, CORIOLIS_MODE, WRITE_RVAPOUR, blend, ...) is edited IN THE SCRIPT, not here.
-# usage: ./rbuild_background3d.sh [RANGE]     RANGE = e.g. 0  or  1-8  (default: all N_FILES)
+# Submit `python -m pmaputils.preprocessing.background build` (the 3D boundary input files of a PMAP run
+# from ERA5 or IFS, optionally JAWARA above) as a CPU batch job, with the pmaputils of the post-venv.
+# usage: BG3D_...=... ./rbuild_background3d.sh [RANGE]     RANGE = e.g. 0  or  1-8  (default: all files)
+# Every BG3D_* variable of TABLE that is set becomes the option beside it (meaning and default:
+# `python -m pmaputils.preprocessing.background build --help`); an unset one passes nothing.
+#   required: BG3D_ERA5_FILE BG3D_GRID_FILE BG3D_OUTDIR BG3D_T0_UTC BG3D_N_FILES BG3D_ANGLE0,
+#             and BG3D_CONFIG (the run's config file) unless BG3D_SLIM=0
+#   switches: BG3D_WRITE_AMBIENT=1, BG3D_WRITE_RVAPOUR=1, BG3D_SLIM=0 (every file complete and uncompressed)
+#   BG3D_THREADS defaults to BG3D_CPUS / BG3D_FILE_WORKERS, at most 42
+# job only:
+#   BG3D_CPUS (128 Levante, 16 JUPITER), BG3D_MEM (240G)
+#   BG3D_DEPENDENCY=<jobid[:jobid...]>  --dependency=afterok:...; serialises generations (two of them
+#                           saturate the same Lustre bandwidth)
+#   BG3D_JOBSUFFIX          appended to the job name, to tell concurrent variants apart
+# log: mapy/plot_logs/bg3d_<RANGE>_<jobid>.out
 
 # --- site detection: Levante (DKRZ) vs JUPITER (JSC) -------------------------
 if [ -d /e/project1/gwturb ]; then                      # JUPITER
     USER=binder5
     MAPY_ROOT=/e/project1/gwturb/binder5/mapy
     VENV=/e/project1/gwturb/binder5/venvs/post-venv
-    SCRATCH_BASE=/e/scratch/gwturb/binder5
     SB_PARTITION=booster
     DEFAULT_CPUS=16
     SB_ACCOUNT=gwturb
@@ -17,56 +28,74 @@ else                                                    # Levante
     USER=b309199
     MAPY_ROOT=/work/bd0620/$USER/mapy
     VENV=/home/b/$USER/venvs/post-venv
-    SCRATCH_BASE=/scratch/b/$USER
     SB_PARTITION=compute
     DEFAULT_CPUS=128
     SB_ACCOUNT=bd0620
     SB_MODULES=":"   # Levante post-venv (conda) is self-contained
 fi
-SRC=$MAPY_ROOT/src/envs-and-dems
 LOGDIR=$MAPY_ROOT/plot_logs
 # -----------------------------------------------------------------------------
 
 RANGE=${1:-}
 
+TABLE=(
+    BG3D_ERA5_FILE           --era5-file
+    BG3D_JAWARA_FILE         --jawara-file
+    BG3D_GRID_FILE           --grid-file
+    BG3D_T0_UTC              --t0-utc
+    BG3D_N_FILES             --n-files
+    BG3D_OUTDIR              --outdir
+    BG3D_BLEND_M             --blend-m
+    BG3D_BLEND_M_WIND        --blend-m-wind
+    BG3D_PRESSURE_ANCHOR_M   --pressure-anchor-m
+    BG3D_DT_BC_S             --dt-bc-s
+    BG3D_ANGLE0              --angle0
+    BG3D_WORK_ZTOP           --work-ztop
+    BG3D_WRITE_RVAPOUR       --write-rvapour
+    BG3D_GAUSSIANS           --gaussians
+    BG3D_STRATOPAUSE_DT_K    --stratopause-dt-k
+    BG3D_STRATOPAUSE_Z0_M    --stratopause-z0-m
+    BG3D_STRATOPAUSE_SIGMA_M --stratopause-sigma-m
+    BG3D_THREADS             --threads
+    BG3D_FILE_WORKERS        --file-workers
+    BG3D_SLIM                --no-slim
+    BG3D_CONFIG              --run-config
+    BG3D_WRITE_AMBIENT       --write-ambient
+    BG3D_COMPLEVEL           --complevel
+    BG3D_CHUNK               --chunk-edge
+)
+SWITCHES=" --write-rvapour --no-slim --write-ambient "
+
 mkdir -p "$LOGDIR"
 
-# Optional overrides, forwarded into the job so a VARIANT set can be generated without
-# editing the CONFIG block in build_background_3d.py -- which matters when another session
-# already has a generation job in flight against that same file.
-#   BG3D_OUTDIR             output directory (default: the script's OUTDIR)
-#   BG3D_STRATOPAUSE_DT_K   Gaussian stratopause sharpening amplitude, K (default 0 = off)
-#   BG3D_STRATOPAUSE_Z0_M / _SIGMA_M   its centre and width (defaults 60e3 / 8e3)
-#   BG3D_DEPENDENCY=<jobid[:jobid...]>  --dependency=afterok:...; use it to serialise
-#                           generations -- two of these saturate the same Lustre bandwidth
-#                           and each already writes 23 GB per file.
-#   BG3D_JOBSUFFIX          appended to the job name, to tell concurrent variants apart
-#   BG3D_SLIM (1)           1 = input_0 complete, input_1.. only the BC fields, zero outside the absorbers;
-#                           all compressed. 0 = every file complete and uncompressed, as before
-#   BG3D_CONFIG             the run's config file (absorber geometry), required with BG3D_SLIM=1
-#   BG3D_WRITE_AMBIENT (0)  1 = also write uvelx_ambient, uvely_ambient (never into slim input_1..)
-#   BG3D_COMPLEVEL (1), BG3D_CHUNK (64)    zlib level and horizontal chunk edge (chunks are whole columns)
-BG3D_CPUS=${BG3D_CPUS:-$DEFAULT_CPUS}
-BG3D_MEM=${BG3D_MEM:-240G}
-BG3D_FILE_WORKERS=${BG3D_FILE_WORKERS:-1}
-THREADS_PER_WORKER=$((BG3D_CPUS / BG3D_FILE_WORKERS))
-BG3D_THREADS=${BG3D_THREADS:-$((THREADS_PER_WORKER > 42 ? 42 : THREADS_PER_WORKER))}
-ENV_EXPORTS=""
-for v in BG3D_ERA5_FILE BG3D_JAWARA_FILE BG3D_GRID_FILE BG3D_T0_UTC BG3D_N_FILES \
-         BG3D_OUTDIR BG3D_BLEND_M BG3D_BLEND_M_WIND BG3D_PRESSURE_ANCHOR_M \
-         BG3D_DT_BC_S BG3D_ANGLE0 BG3D_WORK_ZTOP BG3D_WRITE_RVAPOUR \
-         BG3D_STRATOPAUSE_DT_K BG3D_STRATOPAUSE_Z0_M BG3D_STRATOPAUSE_SIGMA_M \
-         BG3D_THREADS BG3D_FILE_WORKERS BG3D_SLIM BG3D_CONFIG BG3D_WRITE_AMBIENT \
-         BG3D_COMPLEVEL BG3D_CHUNK; do
-    if [ -n "${!v:-}" ]; then
-        ENV_EXPORTS="${ENV_EXPORTS}export $v='${!v}'"$'\n'
-        echo "  $v=${!v}"
+for v in BG3D_ERA5_FILE BG3D_GRID_FILE BG3D_OUTDIR BG3D_T0_UTC BG3D_N_FILES BG3D_ANGLE0; do
+    if [ -z "${!v:-}" ]; then
+        echo "Error: $v is required." >&2
+        exit 1
     fi
 done
 if [ "${BG3D_SLIM:-1}" = 1 ] && [ ! -f "${BG3D_CONFIG:-}" ]; then
     echo "Error: BG3D_SLIM=1 needs BG3D_CONFIG, an existing run config file (got '${BG3D_CONFIG:-}')." >&2
     exit 1
 fi
+
+BG3D_CPUS=${BG3D_CPUS:-$DEFAULT_CPUS}
+BG3D_MEM=${BG3D_MEM:-240G}
+THREADS_PER_WORKER=$((BG3D_CPUS / ${BG3D_FILE_WORKERS:-1}))
+BG3D_THREADS=${BG3D_THREADS:-$((THREADS_PER_WORKER > 42 ? 42 : THREADS_PER_WORKER))}
+ARGS=()
+for ((i = 0; i < ${#TABLE[@]}; i += 2)); do
+    v=${TABLE[i]}; option=${TABLE[i + 1]}; value=${!v:-}
+    [ -n "$value" ] || continue
+    echo "  $v=$value"
+    if [[ "$SWITCHES" != *" $option "* ]]; then
+        ARGS+=("$option=$value")
+    elif [[ "$option" == --no-* ]]; then
+        [ "$value" = 1 ] || ARGS+=("$option")
+    else
+        [ "$value" = 1 ] && ARGS+=("$option")
+    fi
+done
 SB_DEPENDENCY=""
 if [ -n "${BG3D_DEPENDENCY:-}" ]; then
     SB_DEPENDENCY="#SBATCH --dependency=afterok:${BG3D_DEPENDENCY}"
@@ -89,7 +118,5 @@ $SB_DEPENDENCY
 
 set -e
 $SB_MODULES
-cd $SRC
-$ENV_EXPORTS
-$VENV/bin/python build_background_3d.py $RANGE
+$VENV/bin/python -m pmaputils.preprocessing.background build $RANGE $(printf '%q ' "${ARGS[@]}")
 EOF

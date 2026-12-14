@@ -7,7 +7,7 @@ import rasterio
 import scipy.ndimage
 import xarray as xr
 
-# site-aware, same convention as build_background_3d.py: the two trees are mirrored
+# site-aware: the two trees are mirrored
 ON_JUPITER = Path("/e/project1/gwturb").is_dir()
 BASE = Path("/e/project1/gwturb/binder5") if ON_JUPITER else Path("/work/bd0620/b309199")
 

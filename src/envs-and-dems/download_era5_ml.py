@@ -3,7 +3,8 @@
 Retrieves the full 137-level analysis (t, u, v, q = param 130/131/132/133) plus the
 level-1 surface fields (z, lnsp = param 129/152) from the CDS MARS endpoint
 'reanalysis-era5-complete', one request per calendar date, concatenates the parts,
-and (optionally) builds the height-interpolated file via era5_processor.prepare_ml_int.
+and (optionally) builds the height-interpolated file via
+pmaputils.preprocessing.background.model_levels.prepare_ml_int.
 
 Requires a CDS API token in ~/.cdsapirc (https://cds.climate.copernicus.eu/how-to-api)
 and the post-venv python (cdsapi installed there):
@@ -30,8 +31,7 @@ import sys
 
 import cdsapi
 import xarray as xr
-
-import era5_processor
+from pmaputils.preprocessing.background.model_levels import prepare_ml_int
 
 # sam3d_180616: the 2018-06-16/17 case on the same sam envelope as sam3d_240718 (the
 # footprint of the 4400 x 3600 km CORAL-centred nest -- do not narrow it, it is derived
@@ -133,7 +133,7 @@ def main(stage="all"):
 
     if stage in ("process", "all") and cfg["process"]:
         print(f"[proc] interpolating model levels -> {file_ml_int}", flush=True)
-        era5_processor.prepare_ml_int(
+        prepare_ml_int(
             file_ml,
             file_ml_p,
             file_ml_int,
