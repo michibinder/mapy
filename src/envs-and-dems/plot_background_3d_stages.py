@@ -48,9 +48,9 @@ plt.style.use("/work/bd0620/b309199/mapy/src/latex_default.mplstyle")
 # --- builder settings of the darwin_240718 case (its sources exist) ----------------------
 # coriolis_mode from argv[3] (default betaplane = production run; "fplane" for the contrast
 # figure -- f-plane has a larger f_model-f_real -> a clearly visible balance correction).
-SETTINGS = B.Settings(
-    era5_file="/work/bd0620/b309199/data/era5-data/sam3d_240718-ml-int.nc",
-    jawara_file="/work/bd0620/b309199/mapy/data/jawara/jawara_sam_240718.nc",
+SETTINGS, _ = B.resolve_coriolis(B.Settings(
+    lower_file="/work/bd0620/b309199/data/era5-data/sam3d_240718-ml-int.nc",
+    upper_file="/work/bd0620/b309199/mapy/data/jawara/jawara_sam_240718.nc",
     grid_file="/work/bd0620/b309199/mapy/data/pmap-topos/sam_4000m_1100x900_fullorog.nc",
     outdir="/work/bd0620/b309199/mapy/data/figures",
     t0_utc="2024-07-18T18:00",
@@ -60,7 +60,7 @@ SETTINGS = B.Settings(
     work_ztop=90000.0,
     coriolis_mode=sys.argv[3] if len(sys.argv) > 3 else "betaplane",
     balance_mode="adjust_theta",
-)
+))
 THREADS = B.Threads(SETTINGS.threads)
 
 # --- figure CONFIG -----------------------------------------------------------------------

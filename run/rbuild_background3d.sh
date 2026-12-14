@@ -1,11 +1,13 @@
 #!/bin/bash
 # Submit `python -m pmaputils.preprocessing.background build` (the 3D boundary input files of a PMAP run
-# from ERA5 or IFS, optionally JAWARA above) as a CPU batch job, with the pmaputils of the post-venv.
+# from a lower source, ERA5 or IFS, optionally an upper one, JAWARA or UA-ICON, above) as a CPU batch job, with the pmaputils of the post-venv.
 # usage: BG3D_...=... ./rbuild_background3d.sh [RANGE]     RANGE = e.g. 0  or  1-8  (default: all files)
 # Every BG3D_* variable of TABLE that is set becomes the option beside it (meaning and default:
 # `python -m pmaputils.preprocessing.background build --help`); an unset one passes nothing.
-#   required: BG3D_ERA5_FILE BG3D_GRID_FILE BG3D_OUTDIR BG3D_T0_UTC BG3D_N_FILES BG3D_ANGLE0,
-#             and BG3D_CONFIG (the run's config file) unless BG3D_SLIM=0
+#   required: BG3D_LOWER_FILE BG3D_GRID_FILE BG3D_OUTDIR BG3D_T0_UTC BG3D_N_FILES,
+#             and BG3D_CONFIG (the run's config file) unless BG3D_SLIM=0, which needs BG3D_CONFIG or BG3D_ANGLE0
+#   the Coriolis latitude and mode come from the run config (constants.angle0, model.beta_plane);
+#   BG3D_ANGLE0 overrides the latitude
 #   switches: BG3D_WRITE_AMBIENT=1, BG3D_WRITE_RVAPOUR=1, BG3D_SLIM=0 (every file complete and uncompressed)
 #   BG3D_THREADS defaults to BG3D_CPUS / BG3D_FILE_WORKERS, at most 42
 # job only:
@@ -39,8 +41,8 @@ LOGDIR=$MAPY_ROOT/plot_logs
 RANGE=${1:-}
 
 TABLE=(
-    BG3D_ERA5_FILE           --era5-file
-    BG3D_JAWARA_FILE         --jawara-file
+    BG3D_LOWER_FILE          --lower-file
+    BG3D_UPPER_FILE          --upper-file
     BG3D_GRID_FILE           --grid-file
     BG3D_T0_UTC              --t0-utc
     BG3D_N_FILES             --n-files
@@ -68,7 +70,7 @@ SWITCHES=" --write-rvapour --no-slim --write-ambient "
 
 mkdir -p "$LOGDIR"
 
-for v in BG3D_ERA5_FILE BG3D_GRID_FILE BG3D_OUTDIR BG3D_T0_UTC BG3D_N_FILES BG3D_ANGLE0; do
+for v in BG3D_LOWER_FILE BG3D_GRID_FILE BG3D_OUTDIR BG3D_T0_UTC BG3D_N_FILES; do
     if [ -z "${!v:-}" ]; then
         echo "Error: $v is required." >&2
         exit 1
@@ -76,6 +78,14 @@ for v in BG3D_ERA5_FILE BG3D_GRID_FILE BG3D_OUTDIR BG3D_T0_UTC BG3D_N_FILES BG3D
 done
 if [ "${BG3D_SLIM:-1}" = 1 ] && [ ! -f "${BG3D_CONFIG:-}" ]; then
     echo "Error: BG3D_SLIM=1 needs BG3D_CONFIG, an existing run config file (got '${BG3D_CONFIG:-}')." >&2
+    exit 1
+fi
+if [ -n "${BG3D_CONFIG:-}" ] && [ ! -f "$BG3D_CONFIG" ]; then
+    echo "Error: BG3D_CONFIG '$BG3D_CONFIG' is not a file." >&2
+    exit 1
+fi
+if [ "${BG3D_SLIM:-1}" = 0 ] && [ -z "${BG3D_CONFIG:-}" ] && [ -z "${BG3D_ANGLE0:-}" ]; then
+    echo "Error: BG3D_SLIM=0 needs BG3D_CONFIG (Coriolis latitude and mode) or BG3D_ANGLE0." >&2
     exit 1
 fi
 
